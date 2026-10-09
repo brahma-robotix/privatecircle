@@ -47,7 +47,7 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles p
     WHERE p.id = (SELECT auth.uid())
@@ -87,12 +87,12 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles p
     WHERE p.id = (SELECT auth.uid()) AND p.status = 'active'
   );
-$;
+$$;
 REVOKE ALL ON FUNCTION public.is_active_user() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
 
@@ -103,13 +103,13 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles owner_profile
     WHERE owner_profile.id = owner_user_id
       AND owner_profile.partner_id = (SELECT auth.uid())
   );
-$;
+$$;
 REVOKE ALL ON FUNCTION public.is_linked_partner(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_linked_partner(uuid) TO authenticated;
 
@@ -213,7 +213,7 @@ RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 BEGIN
   IF (SELECT auth.uid()) IS NULL OR NOT public.is_admin() THEN
     RAISE EXCEPTION 'Administrator access required' USING ERRCODE = '42501';
@@ -251,7 +251,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   user_name text;
   invite_code text := upper(btrim(coalesce(new.raw_user_meta_data->>'invite_code', '')));
@@ -390,13 +390,17 @@ CREATE POLICY "Conversation participants can view attachment objects"
 ON storage.objects FOR SELECT TO authenticated
 USING (
   bucket_id = 'attachments'
-  AND EXISTS (
-    SELECT 1
-    FROM public.attachments a
-    JOIN public.messages m ON m.id = a.message_id
-    JOIN public.conversation_participants cp ON cp.conversation_id = m.conversation_id
-    WHERE a.file_path = storage.objects.name
-      AND cp.user_id = (SELECT auth.uid())
+  AND public.is_active_user()
+  AND (
+    (SELECT auth.uid())::text = (storage.foldername(name))[1]
+    OR EXISTS (
+      SELECT 1
+      FROM public.attachments a
+      JOIN public.messages m ON m.id = a.message_id
+      JOIN public.conversation_participants cp ON cp.conversation_id = m.conversation_id
+      WHERE a.file_path = storage.objects.name
+        AND cp.user_id = (SELECT auth.uid())
+    )
   )
 );
 
@@ -421,8 +425,8 @@ USING (
 -- SELECT * FROM storage.buckets WHERE id = 'attachments';
 
 
--- 9) Require an active account for every sensitive data operation.
-CREATE OR REPLACE FUNCTION public.is_active_user()
+-- 9) Helper function for recursion-free participant verification across RLS policies.
+CREATE OR REPLACE FUNCTION public.is_conversation_participant(p_conv_id uuid, p_user_id uuid)
 RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -430,12 +434,13 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
   SELECT EXISTS (
-    SELECT 1 FROM public.profiles p
-    WHERE p.id = (SELECT auth.uid()) AND p.status = 'active'
+    SELECT 1 FROM public.conversation_participants
+    WHERE conversation_id = p_conv_id
+      AND user_id = p_user_id
   );
 $$;
-REVOKE ALL ON FUNCTION public.is_active_user() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
+REVOKE ALL ON FUNCTION public.is_conversation_participant(uuid, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_conversation_participant(uuid, uuid) TO authenticated;
 
 -- 10) Rebuild policies with active-account checks and explicit row ownership.
 DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
@@ -489,25 +494,17 @@ WITH CHECK (
   AND public.is_admin()
 );
 REVOKE UPDATE ON TABLE public.conversations FROM PUBLIC, anon, authenticated;
-GRANT UPDATE (last_message, last_message_timestamp)
+GRANT UPDATE (last_message, last_message_timestamp, updated_at)
 ON TABLE public.conversations TO authenticated;
 CREATE POLICY "Active participants can update conversation preview"
 ON public.conversations FOR UPDATE TO authenticated
 USING (
   public.is_active_user()
-  AND EXISTS (
-    SELECT 1 FROM public.conversation_participants cp
-    WHERE cp.conversation_id = public.conversations.id
-      AND cp.user_id = (SELECT auth.uid())
-  )
+  AND public.is_conversation_participant(id, (SELECT auth.uid()))
 )
 WITH CHECK (
   public.is_active_user()
-  AND EXISTS (
-    SELECT 1 FROM public.conversation_participants cp
-    WHERE cp.conversation_id = public.conversations.id
-      AND cp.user_id = (SELECT auth.uid())
-  )
+  AND public.is_conversation_participant(id, (SELECT auth.uid()))
 );
 
 DROP POLICY IF EXISTS "Participants can view conversation members" ON public.conversation_participants;
@@ -516,10 +513,9 @@ CREATE POLICY "Active participants can view conversation members"
 ON public.conversation_participants FOR SELECT TO authenticated
 USING (
   public.is_active_user()
-  AND EXISTS (
-    SELECT 1 FROM public.conversation_participants cp
-    WHERE cp.conversation_id = public.conversation_participants.conversation_id
-      AND cp.user_id = (SELECT auth.uid())
+  AND (
+    user_id = (SELECT auth.uid())
+    OR public.is_conversation_participant(conversation_id, (SELECT auth.uid()))
   )
 );
 CREATE POLICY "Authorized circle membership"
@@ -569,7 +565,7 @@ WITH CHECK (
   )
 );
 REVOKE UPDATE ON TABLE public.messages FROM PUBLIC, anon, authenticated;
-GRANT UPDATE (text, is_edited, translated_text, original_text)
+GRANT UPDATE (text, is_edited, translated_text, original_text, updated_at)
 ON TABLE public.messages TO authenticated;
 CREATE POLICY "Senders can update own message content"
 ON public.messages FOR UPDATE TO authenticated
@@ -854,13 +850,13 @@ USING (
 );
 
 -- Retire legacy attachment policies if an older schema still has message_attachments.
-DO $
+DO $$
 BEGIN
   IF to_regclass('public.message_attachments') IS NOT NULL THEN
     DROP POLICY IF EXISTS "Participants can read message attachments" ON public.message_attachments;
     DROP POLICY IF EXISTS "Message senders can insert attachments" ON public.message_attachments;
   END IF;
-END $;
+END $$;
 
 -- Memory comments/reactions had RLS enabled but no policies in the base schema.
 -- Grant only access to users who can read the associated memory, with ownership for mutations.

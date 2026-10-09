@@ -278,18 +278,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearSupabaseUserState = () => {
     setSupabaseUser(null);
-    setUsers([]);
-    setConversations([]);
-    setMessages({});
-    setInvitations([]);
-    setLocationAuditLog([]);
-    setMilestones([]);
-    setLoveNotes([]);
-    setMemories([]);
-    setCallLogs([]);
-    setNotifications([]);
-    setCalendarEvents([]);
-    setDeviceSessions([]);
+    if (useSupabaseState) {
+      setUsers([]);
+      setConversations([]);
+      setMessages({});
+      setInvitations([]);
+      setLocationAuditLog([]);
+      setMilestones([]);
+      setLoveNotes([]);
+      setMemories([]);
+      setCallLogs([]);
+      setNotifications([]);
+      setCalendarEvents([]);
+      setDeviceSessions([]);
+    } else {
+      setUsers(saved?.users || INITIAL_USERS);
+      setConversations(saved?.conversations || INITIAL_CONVERSATIONS);
+      setMessages(saved?.messages || INITIAL_MESSAGES);
+      setInvitations(saved?.invitations || INITIAL_INVITATIONS);
+      setLocationAuditLog(saved?.locationAuditLog || INITIAL_LOCATION_AUDIT_LOG);
+      setMilestones(saved?.milestones || INITIAL_MILESTONES);
+      setLoveNotes(saved?.loveNotes || INITIAL_LOVE_NOTES);
+      setMemories(saved?.memories || INITIAL_MEMORIES);
+      setCallLogs(saved?.callLogs || INITIAL_CALL_LOGS);
+      setNotifications(saved?.notifications || INITIAL_NOTIFICATIONS);
+      setCalendarEvents(saved?.calendarEvents || INITIAL_CALENDAR_EVENTS);
+      setDeviceSessions(saved?.deviceSessions || INITIAL_DEVICE_SESSIONS);
+    }
     setActiveConversationId(null);
     setActiveCall(null);
     setReplyingToMessage(null);
@@ -371,6 +386,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     bootstrapAuth();
 
     const sub = AuthService.onAuthStateChange(async (event, session) => {
+      if (!isMounted || isTestEnv) return;
       if (event === 'SIGNED_OUT' || !session?.user) {
         if (isMounted) clearSupabaseUserState();
       } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {

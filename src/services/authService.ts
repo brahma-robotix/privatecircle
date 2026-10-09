@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { User, UserRole } from '../types';
 import type { Session, AuthChangeEvent } from '@supabase/supabase-js';
 
@@ -79,6 +79,7 @@ export const AuthService = {
    * The database trigger atomically consumes the code during account creation.
    */
   async verifyInvitationCode(code: string, email?: string): Promise<VerifyInvitationResult> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { valid: true, error: null };
     }
@@ -114,6 +115,7 @@ export const AuthService = {
     name: string,
     inviteCode?: string
   ): Promise<{ user: User | null; session: Session | null; error: string | null }> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { user: null, session: null, error: 'Supabase is not configured. Please use Mock Mode.' };
     }
@@ -165,6 +167,7 @@ export const AuthService = {
    * Sign in using email and password.
    */
   async signIn(email: string, password: string): Promise<{ user: User | null; session: Session | null; error: string | null }> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { user: null, session: null, error: 'Supabase is not configured. Please use Mock Mode.' };
     }
@@ -211,6 +214,7 @@ export const AuthService = {
     provider: AuthOAuthProvider,
     redirectTo?: string
   ): Promise<{ url?: string; error: string | null }> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { error: 'Supabase is not configured.' };
     }
@@ -237,6 +241,7 @@ export const AuthService = {
    * Sign out the active user and revoke session tokens.
    */
   async signOut(): Promise<{ error: string | null }> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { error: null };
     }
@@ -256,6 +261,7 @@ export const AuthService = {
    * Send a password reset email via Supabase Auth.
    */
   async resetPassword(email: string): Promise<{ success: boolean; error: string | null }> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { success: false, error: 'Supabase is not configured.' };
     }
@@ -279,6 +285,7 @@ export const AuthService = {
    * Retrieve active session on boot.
    */
   async getSession(): Promise<{ session: Session | null; error: string | null }> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { session: null, error: null };
     }
@@ -298,6 +305,7 @@ export const AuthService = {
    * Fetch profile record from public.profiles for a given user UUID.
    */
   async fetchProfile(userId: string): Promise<Record<string, any> | null> {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) return null;
 
     try {
@@ -323,6 +331,7 @@ export const AuthService = {
    * Listen for real-time auth state transitions across tabs/windows.
    */
   onAuthStateChange(callback: (event: AuthChangeEvent, session: Session | null) => void) {
+    const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return { unsubscribe: () => {} };
     }

@@ -64,7 +64,7 @@ export const ChatService = {
       const { data: allParticipants } = await supabase
         .from('conversation_participants')
         .select('conversation_id, user_id')
-        .in('id', convIds);
+        .in('conversation_id', convIds);
 
       const participantMap: Record<string, string[]> = {};
       (allParticipants || []).forEach((p) => {
