@@ -47,7 +47,9 @@ export const AdminDashboard: React.FC = () => {
     }, 4000);
   };
 
-  const PUBLIC_TUNNEL_URL = 'https://aquarium-roads-national-signing.trycloudflare.com';
+  const publicAppUrl =
+    import.meta.env.VITE_PUBLIC_APP_URL?.trim() ||
+    (typeof window !== 'undefined' && window.location.origin ? window.location.origin : 'https://privatecircle.app');
 
   const copyToClipboard = (code: string) => {
     navigator.clipboard.writeText(code);
@@ -55,17 +57,9 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const copyInviteLink = (code: string) => {
-    // If running on localhost, use the live public HTTPS tunnel so phones and remote devices can open it seamlessly
-    const baseUrl =
-      typeof window !== 'undefined' && window.location.origin.includes('localhost')
-        ? PUBLIC_TUNNEL_URL
-        : typeof window !== 'undefined'
-          ? window.location.origin
-          : PUBLIC_TUNNEL_URL;
-
-    const link = `${baseUrl}?invite=${encodeURIComponent(code)}`;
+    const link = `${publicAppUrl}?invite=${encodeURIComponent(code)}`;
     navigator.clipboard.writeText(link);
-    showFeedback(`🔗 Copied mobile-ready invite link to clipboard!`);
+    showFeedback(`🔗 Copied invite link to clipboard!`);
   };
 
   const handleApprove = async (id: string, email: string) => {
@@ -266,7 +260,7 @@ export const AdminDashboard: React.FC = () => {
         )}
 
         <div style={{ marginTop: '0.75rem', padding: '0.75rem 1rem', background: '#18181b', borderRadius: '6px', fontSize: '0.8rem', color: '#a1a1aa', border: '1px solid #27272a' }}>
-          📱 <strong style={{ color: '#f4f4f5' }}>Live Mobile Link:</strong> Your invite link is connected to a secure public HTTPS tunnel (<code style={{ color: '#e11d48' }}>{PUBLIC_TUNNEL_URL}</code>). You can open it on <strong>any phone or device anywhere</strong>!
+          📱 <strong style={{ color: '#f4f4f5' }}>Live Mobile Link:</strong> Your invite link is connected to: (<code style={{ color: '#e11d48' }}>{publicAppUrl}</code>). You can open it on <strong>any phone or device anywhere</strong>!
         </div>
       </div>
 
@@ -274,7 +268,9 @@ export const AdminDashboard: React.FC = () => {
       <div className="admin-card">
         <div className="card-title-row">
           <h3>Approved Circle Members ({users.length})</h3>
-          <span className="prototype-tag">Local Simulation</span>
+          <span className="prototype-tag">
+            {authMode === 'supabase' ? 'Cloud Directory' : 'Local Simulation'}
+          </span>
         </div>
         <p className="section-note">
           These people have access to direct messaging and group circles.
@@ -288,7 +284,7 @@ export const AdminDashboard: React.FC = () => {
                 <th>Role</th>
                 <th>Status</th>
                 <th>Bio / Note</th>
-                <th>Prototype Actions</th>
+                <th>{authMode === 'supabase' ? 'Member Actions' : 'Prototype Actions'}</th>
               </tr>
             </thead>
             <tbody>
@@ -485,7 +481,9 @@ export const AdminDashboard: React.FC = () => {
       <div className="admin-card">
         <div className="card-title-row">
           <h3>Pending Access Requests ({pendingInvites.length})</h3>
-          <span className="prototype-tag">Actionable Mockup</span>
+          <span className="prototype-tag">
+            {authMode === 'supabase' ? 'Invite Queue' : 'Actionable Mockup'}
+          </span>
         </div>
         <p className="section-note">
           Invitations requested by circle members awaiting administrator approval.

@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { DistanceService } from '../../services/distanceService';
+import { DistanceService, resolvePartnerContext } from '../../services/distanceService';
 import { RelationshipMilestone } from '../../types';
 
 export const RelationshipView: React.FC = () => {
   const {
     currentUser,
     users,
+    conversations,
+    authMode,
     milestones,
     addMilestone,
     loveNotes,
@@ -25,17 +27,25 @@ export const RelationshipView: React.FC = () => {
 
   if (!currentUser) return null;
 
-  const partnerId =
-    currentUser.partnerId ||
-    (currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin');
-  const partner = users.find((u) => u.id === partnerId) || users[1];
+  const { partner } = resolvePartnerContext(currentUser, users, conversations);
+  const partnerLabel = partner?.name || 'your partner';
 
-  const daysInfo = DistanceService.calculateDaysTogether(
-    currentUser.relationshipStartDate || '2024-02-14'
-  );
+  const effectiveStartDate =
+    currentUser.relationshipStartDate || (authMode === 'mock' ? '2024-02-14' : undefined);
+  const daysInfo = DistanceService.calculateDaysTogether(effectiveStartDate);
+  const formattedStartDate = DistanceService.formatStartDate(effectiveStartDate);
 
-  const nyTime = DistanceService.getCityTime('New York, USA');
-  const parisTime = DistanceService.getCityTime('Paris, France');
+  const myCity =
+    currentUser.locationSettings?.coordinates?.city?.replace(' (Demo)', '') || 'Local Time';
+  const partnerCity =
+    partner?.locationSettings?.coordinates?.city?.replace(' (Demo)', '') || 'Partner Time';
+
+  const myTime = DistanceService.getCityTime(myCity);
+  const partnerTime = DistanceService.getCityTime(partnerCity);
+  const timeDiffLabel = DistanceService.getTimezoneOffsetDiffLabel(myCity, partnerCity);
+
+  const myFirstName = currentUser.name.split(' ')[0].toUpperCase();
+  const partnerFirstName = partner ? partner.name.split(' ')[0].toUpperCase() : 'PARTNER';
 
   const handleCreateNote = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,7 +84,7 @@ export const RelationshipView: React.FC = () => {
         <div className="view-title-group">
           <h2>Relationship & Couple Hub</h2>
           <p className="view-description">
-            Your private space dedicated to celebrating every milestone, anniversary, and shared memory with {partner?.name}.
+            Your private space dedicated to celebrating every milestone, anniversary, and shared memory with {partnerLabel}.
           </p>
         </div>
       </div>
@@ -95,7 +105,7 @@ export const RelationshipView: React.FC = () => {
             {daysInfo.hours} hours across {daysInfo.days} days of long-distance love.
           </p>
           <div className="anniversary-tag">
-            <span>Started: February 14, 2024</span>
+            <span>{effectiveStartDate ? `Started: ${formattedStartDate}` : formattedStartDate}</span>
           </div>
         </div>
 
@@ -108,29 +118,33 @@ export const RelationshipView: React.FC = () => {
 
           <div className="clocks-split-row">
             <div className="city-clock-box">
-              <span className="city-clock-label">NEW YORK (ALEX)</span>
+              <span className="city-clock-label">
+                {myCity.split(',')[0].toUpperCase()} ({myFirstName})
+              </span>
               <div className="city-clock-time">
-                <span className="clock-digits">{nyTime.time}</span>
-                <span className="clock-period">{nyTime.period}</span>
+                <span className="clock-digits">{myTime.time}</span>
+                <span className="clock-period">{myTime.period}</span>
               </div>
               <span className="city-clock-status">
-                {nyTime.isDaytime ? '☀️ Daytime' : '🌙 Night'}
+                {myTime.isDaytime ? '☀️ Daytime' : '🌙 Night'}
               </span>
             </div>
 
             <div className="clock-vs-divider">
               <span>⇄</span>
-              <span className="clock-diff-pill">+6 hrs</span>
+              <span className="clock-diff-pill">{timeDiffLabel}</span>
             </div>
 
             <div className="city-clock-box">
-              <span className="city-clock-label">PARIS (MAYA)</span>
+              <span className="city-clock-label">
+                {partnerCity.split(',')[0].toUpperCase()} ({partnerFirstName})
+              </span>
               <div className="city-clock-time">
-                <span className="clock-digits">{parisTime.time}</span>
-                <span className="clock-period">{parisTime.period}</span>
+                <span className="clock-digits">{partnerTime.time}</span>
+                <span className="clock-period">{partnerTime.period}</span>
               </div>
               <span className="city-clock-status">
-                {parisTime.isDaytime ? '☀️ Daytime' : '🌙 Night'}
+                {partnerTime.isDaytime ? '☀️ Daytime' : '🌙 Night'}
               </span>
             </div>
           </div>
@@ -143,7 +157,7 @@ export const RelationshipView: React.FC = () => {
             <h3>Virtual Touch Heartbeat</h3>
           </div>
           <p className="heartbeat-sub">
-            Tap the button to send a real-time virtual touch directly to {partner?.name}.
+            Tap the button to send a real-time virtual touch directly to {partnerLabel}.
           </p>
 
           <div className="heartbeat-action-center">
@@ -256,14 +270,14 @@ export const RelationshipView: React.FC = () => {
           {/* Write Note Form */}
           <form onSubmit={handleCreateNote} className="love-note-compose-form">
             <textarea
-              placeholder={`Write a sweet private note for ${partner?.name}...`}
+              placeholder={`Write a sweet private note for ${partnerLabel}...`}
               value={newNoteContent}
               onChange={(e) => setNewNoteContent(e.target.value)}
               className="rel-textarea"
               rows={2}
             />
             <div className="note-compose-footer">
-              <span className="note-privacy-hint">🔒 Only visible to you and {partner?.name}</span>
+              <span className="note-privacy-hint">🔒 Only visible to you and {partnerLabel}</span>
               <button
                 type="submit"
                 className="btn-primary btn-sm"

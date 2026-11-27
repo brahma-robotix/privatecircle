@@ -1,6 +1,13 @@
 import React from 'react';
+import { useAuth } from '../../context/AppContext';
 
 export const AlertBanner: React.FC = () => {
+  const { authMode } = useAuth();
+
+  if (authMode === 'supabase') {
+    return null;
+  }
+
   return (
     <div className="alert-banner" role="status">
       <div className="alert-banner-content">

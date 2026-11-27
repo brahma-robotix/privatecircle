@@ -7,7 +7,7 @@ import { Badge } from '../common/Badge';
 export const SettingsView: React.FC = () => {
   const {
     currentUser,
-    users,
+    authMode,
     updateUserProfile,
     locationAuditLog,
     resetToMockData,
@@ -207,9 +207,11 @@ export const SettingsView: React.FC = () => {
           <hr className="divider-subtle" />
 
           <div className="settings-section-sub">
-            <h4>Data Backup & Local Vault</h4>
+            <h4>{authMode === 'supabase' ? 'Data Export & Portability' : 'Data Backup & Local Vault'}</h4>
             <p className="section-sub-desc">
-              Your messages, milestones, and shared photos reside inside your browser. Export a portable JSON backup anytime.
+              {authMode === 'supabase'
+                ? 'Your account data syncs securely with PrivateCircle Cloud. Export a local JSON archive anytime.'
+                : 'Your messages, milestones, and shared photos reside inside your browser. Export a portable JSON backup anytime.'}
             </p>
 
             <div className="settings-btn-group">
@@ -219,12 +221,14 @@ export const SettingsView: React.FC = () => {
               >
                 📥 Export Local Data (JSON)
               </button>
-              <button
-                className="btn-danger btn-sm"
-                onClick={handleResetData}
-              >
-                ⚠️ Reset to Initial Demo Data
-              </button>
+              {authMode === 'mock' && (
+                <button
+                  className="btn-danger btn-sm"
+                  onClick={handleResetData}
+                >
+                  ⚠️ Reset to Initial Demo Data
+                </button>
+              )}
             </div>
           </div>
         </div>

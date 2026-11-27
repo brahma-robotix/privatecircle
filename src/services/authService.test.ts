@@ -1,7 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { formatAuthError, mapProfileToUser, AuthService } from './authService';
+import * as supabaseClientModule from './supabaseClient';
 
 describe('AuthService unit tests', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
   describe('formatAuthError', () => {
     it('translates invalid credentials error into friendly message', () => {
       const err = { message: 'Invalid login credentials' };
@@ -101,6 +105,52 @@ describe('AuthService unit tests', () => {
 
     it('does not expose an invitation-claim API that can bypass atomic signup claiming', () => {
       expect('claimInvitation' in AuthService).toBe(false);
+    });
+
+    it('updates only column-granted safe profile fields in updateOwnProfile', async () => {
+      const mockSingle = vi.fn().mockResolvedValue({
+        data: {
+          id: 'user-uuid-1',
+          email: 'member@private.test',
+          name: 'Updated Name',
+          bio: 'Long distance ❤️',
+          avatar_bg: '#ec4899',
+          role: 'member',
+          status: 'active',
+        },
+        error: null,
+      });
+      const mockUpdate = vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnValue({
+            single: mockSingle,
+          }),
+        }),
+      });
+
+      const mockSupabase = {
+        from: vi.fn().mockReturnValue({
+          update: mockUpdate,
+        }),
+      } as any;
+
+      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue(mockSupabase);
+
+      const res = await AuthService.updateOwnProfile('user-uuid-1', {
+        name: 'Updated Name',
+        bio: 'Long distance ❤️',
+        avatarBg: '#ec4899',
+        ...( { role: 'admin', status: 'suspended' } as any ),
+      });
+
+      expect(res.error).toBeNull();
+      expect(res.user?.name).toBe('Updated Name');
+      expect(mockUpdate).toHaveBeenCalledWith({
+        name: 'Updated Name',
+        bio: 'Long distance ❤️',
+        avatar_bg: '#ec4899',
+      });
     });
   });
 });

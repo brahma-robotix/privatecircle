@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ChatService } from './chatService';
+import { MediaStorageService } from './mediaStorageService';
 import * as supabaseClientModule from './supabaseClient';
 
 describe('ChatService', () => {
@@ -66,5 +67,101 @@ describe('ChatService', () => {
     expect(res.message?.text).toBe('Hello from Supabase!');
     expect(mockInsertMsg).toHaveBeenCalled();
     expect(mockUpdateConv).toHaveBeenCalled();
+  });
+
+  it('resolves private storage paths into signed URLs when fetching messages', async () => {
+    const mockMsgRows = [
+      {
+        id: 'msg-att-1',
+        conversation_id: 'conv-1',
+        sender_id: 'user-1',
+        text: 'Photo attached',
+        created_at: '2026-09-13T10:05:00Z',
+        is_edited: false,
+      },
+    ];
+    const mockAttRows = [
+      {
+        id: 'att-1',
+        message_id: 'msg-att-1',
+        file_type: 'image',
+        file_path: 'user-1/12345_sunset.jpg',
+        original_filename: 'sunset.jpg',
+        file_size_bytes: 2048,
+      },
+    ];
+
+    const mockSupabase = {
+      from: vi.fn((table: string) => {
+        if (table === 'messages') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                order: vi.fn().mockResolvedValue({ data: mockMsgRows, error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === 'attachments') {
+          return {
+            select: vi.fn().mockReturnValue({
+              in: vi.fn().mockResolvedValue({ data: mockAttRows, error: null }),
+            }),
+          };
+        }
+        if (table === 'message_reactions') {
+          return {
+            select: vi.fn().mockReturnValue({
+              in: vi.fn().mockResolvedValue({ data: [], error: null }),
+            }),
+          };
+        }
+        return {};
+      }),
+    } as any;
+
+    vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+    vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue(mockSupabase);
+    const signedUrlSpy = vi
+      .spyOn(MediaStorageService, 'getSignedUrl')
+      .mockResolvedValue('https://signed.example.test/user-1/12345_sunset.jpg?token=abc');
+
+    const res = await ChatService.fetchMessages('conv-1');
+
+    expect(res.error).toBeNull();
+    expect(res.messages).toHaveLength(1);
+    expect(signedUrlSpy).toHaveBeenCalledWith('user-1/12345_sunset.jpg');
+    expect(res.messages[0].attachments?.[0].url).toBe(
+      'https://signed.example.test/user-1/12345_sunset.jpg?token=abc'
+    );
+  });
+
+  it('adds participant to group conversation without duplicate inserts', async () => {
+    const mockInsert = vi.fn().mockResolvedValue({ error: null });
+    const mockMaybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
+
+    const mockSupabase = {
+      from: vi.fn(() => ({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: mockMaybeSingle,
+            }),
+          }),
+        }),
+        insert: mockInsert,
+      })),
+    } as any;
+
+    vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+    vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue(mockSupabase);
+
+    const res = await ChatService.addParticipantToConversation('conv-group', 'user-2');
+    expect(res.success).toBe(true);
+    expect(mockInsert).toHaveBeenCalledWith({
+      conversation_id: 'conv-group',
+      user_id: 'user-2',
+      role: 'member',
+    });
   });
 });

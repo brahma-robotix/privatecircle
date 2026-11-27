@@ -134,6 +134,9 @@ export interface ActiveCall {
   isMuted: boolean;
   isVideoOff: boolean;
   isScreenSharing?: boolean;
+  direction?: 'outgoing' | 'incoming';
+  pendingOffer?: RTCSessionDescriptionInit;
+  connectionState?: string;
 }
 
 export interface CallLogRecord {

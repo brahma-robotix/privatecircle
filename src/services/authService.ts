@@ -328,6 +328,55 @@ export const AuthService = {
   },
 
   /**
+   * Update only the column-granted safe profile fields on public.profiles.
+   * Never sends privileged columns (role, status, email, partner_id, updated_at).
+   */
+  async updateOwnProfile(
+    userId: string,
+    updates: Partial<Pick<User, 'name' | 'avatarBg' | 'bio' | 'relationshipStartDate' | 'locationSettings' | 'privacySettings'>>
+  ): Promise<{ user: User | null; error: string | null }> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { user: null, error: 'Supabase is not configured.' };
+    }
+
+    const payload: Record<string, any> = {};
+    if (updates.name !== undefined) payload.name = updates.name;
+    if (updates.avatarBg !== undefined) payload.avatar_bg = updates.avatarBg;
+    if (updates.bio !== undefined) payload.bio = updates.bio;
+    if (updates.relationshipStartDate !== undefined) {
+      payload.relationship_start_date = updates.relationshipStartDate;
+    }
+    if (updates.locationSettings !== undefined) {
+      payload.location_settings = updates.locationSettings;
+    }
+    if (updates.privacySettings !== undefined) {
+      payload.privacy_settings = updates.privacySettings;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      return { user: null, error: null };
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .update(payload)
+        .eq('id', userId)
+        .select('*')
+        .single();
+
+      if (error) {
+        return { user: null, error: formatAuthError(error) };
+      }
+
+      return { user: data ? mapProfileToUser(data) : null, error: null };
+    } catch (err: any) {
+      return { user: null, error: formatAuthError(err) };
+    }
+  },
+
+  /**
    * Listen for real-time auth state transitions across tabs/windows.
    */
   onAuthStateChange(callback: (event: AuthChangeEvent, session: Session | null) => void) {

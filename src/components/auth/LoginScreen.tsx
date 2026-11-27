@@ -7,6 +7,7 @@ export const LoginScreen: React.FC = () => {
     users,
     login,
     authMode,
+    isCloudOnly,
     setAuthMode,
     supabaseSignIn,
     supabaseSignUp,
@@ -352,7 +353,7 @@ export const LoginScreen: React.FC = () => {
                     style={{ letterSpacing: '0.06em', textTransform: 'uppercase' }}
                   />
                   <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    🔒 PrivateCircle is strictly invite-only. Enter the code issued by your circle admin (initial circle founder can register directly).
+                    🔒 PrivateCircle is strictly invite-only. Enter the invitation code issued by your circle administrator (or the initial founder bootstrap token).
                   </span>
                 </div>
 
@@ -470,17 +471,19 @@ export const LoginScreen: React.FC = () => {
               </form>
             )}
 
-            {/* Dev Mode Switcher */}
-            <div className="auth-dev-switch-box">
-              <button
-                type="button"
-                className="auth-dev-switch-btn"
-                onClick={() => setAuthMode('mock')}
-                title="Switch to local simulated accounts"
-              >
-                <span>🧪 Switch to Demo / Mock Mode</span>
-              </button>
-            </div>
+            {/* Dev Mode Switcher (hidden when locked to cloud mode) */}
+            {!isCloudOnly && (
+              <div className="auth-dev-switch-box">
+                <button
+                  type="button"
+                  className="auth-dev-switch-btn"
+                  onClick={() => setAuthMode('mock')}
+                  title="Switch to local simulated accounts"
+                >
+                  <span>🧪 Switch to Demo / Mock Mode</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 

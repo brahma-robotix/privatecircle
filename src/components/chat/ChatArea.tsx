@@ -16,6 +16,7 @@ export const ChatArea: React.FC = () => {
     conversations,
     messages,
     activeConversationId,
+    authMode,
     setActiveConversationId,
     sendMessage,
     startCall,
@@ -178,7 +179,7 @@ export const ChatArea: React.FC = () => {
                 onClick={() =>
                   startCall(activeConversation.id, otherParticipant.id, otherParticipant.name, 'voice')
                 }
-                title="Mock Voice Call (Prototype)"
+                title={authMode === 'supabase' ? 'Start WebRTC Voice Call' : 'Mock Voice Call (Prototype)'}
                 aria-label="Start Voice Call"
               >
                 📞 Voice Call
@@ -188,7 +189,7 @@ export const ChatArea: React.FC = () => {
                 onClick={() =>
                   startCall(activeConversation.id, otherParticipant.id, otherParticipant.name, 'video')
                 }
-                title="Mock Video Call (Prototype)"
+                title={authMode === 'supabase' ? 'Start WebRTC Video Call' : 'Mock Video Call (Prototype)'}
                 aria-label="Start Video Call"
               >
                 📹 Video Call
@@ -253,6 +254,7 @@ export const ChatArea: React.FC = () => {
         <RelationshipDistancePanel
           currentUser={currentUser}
           partner={otherParticipant}
+          isCloudMode={authMode === 'supabase'}
           onOpenLocationSettings={() => setShowLocationModal(true)}
         />
       )}
@@ -260,7 +262,11 @@ export const ChatArea: React.FC = () => {
       {/* Message Stream */}
       <div className="messages-stream">
         <div className="stream-notice">
-          <span>🔒 End-to-end invite circle • Messages & attachments stay in your local browser</span>
+          <span>
+            {authMode === 'supabase'
+              ? '🔒 Invite-only private circle • Real-time sync & private storage active'
+              : '🔒 End-to-end invite circle • Messages & attachments stay in your local browser'}
+          </span>
         </div>
 
         {displayedMessages.length === 0 ? (
@@ -293,7 +299,7 @@ export const ChatArea: React.FC = () => {
       <footer className="chat-input-container">
         {isCurrentUserSuspended ? (
           <div className="suspended-warning-bar">
-            <span>⚠️ Your account is suspended. You cannot send messages in this prototype.</span>
+            <span>⚠️ Your account is currently suspended. You cannot send messages.</span>
           </div>
         ) : (
           <div>

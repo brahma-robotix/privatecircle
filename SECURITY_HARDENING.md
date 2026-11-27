@@ -21,7 +21,7 @@ This change is a security patch proposal. It is not active in the hosted Supabas
 ## Apply safely
 
 1. Back up the database and test this patch in a separate Supabase project first.
-2. Apply the base schema and numbered chunks in the project's documented order, then apply `supabase/chunks/15-security-hardening.sql`.
+2. Apply the base schema and numbered chunks in order, then apply `supabase/chunks/15-security-hardening.sql` followed by `supabase/chunks/16-location-audit-insert.sql`.
 3. For a brand-new project with zero profiles, run this in Supabase SQL Editor as the database owner, replacing the address with the intended administrator email:
 
    ```sql

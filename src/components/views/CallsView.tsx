@@ -1,16 +1,28 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
+import { resolvePartnerContext } from '../../services/distanceService';
 import { Badge } from '../common/Badge';
 
 export const CallsView: React.FC = () => {
-  const { callLogs, users, currentUser, startCall } = useApp();
+  const { callLogs, users, conversations, currentUser, authMode, startCall } = useApp();
 
   if (!currentUser) return null;
 
-  const partnerId =
-    currentUser.partnerId ||
-    (currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin');
-  const partner = users.find((u) => u.id === partnerId) || users[1];
+  const { partner, directConversationId } = resolvePartnerContext(
+    currentUser,
+    users,
+    conversations
+  );
+
+  const partnerCity =
+    partner?.locationSettings?.coordinates?.city?.replace(' (Demo)', '') || 'Trusted Circle';
+
+  const getConversationForPartner = (targetId: string): string => {
+    const direct = conversations.find(
+      (c) => c.type === 'direct' && c.participantIds.includes(targetId)
+    );
+    return direct?.id || directConversationId || 'direct-call';
+  };
 
   const formatDuration = (seconds: number) => {
     if (seconds <= 0) return 'Missed';
@@ -37,12 +49,14 @@ export const CallsView: React.FC = () => {
             className="partner-call-avatar"
             style={{ backgroundColor: partner?.avatarBg || '#ec4899' }}
           >
-            {partner?.name.charAt(0)}
+            {(partner?.name || currentUser.name).charAt(0)}
           </div>
           <div>
-            <h3>Call {partner?.name}</h3>
+            <h3>{partner ? `Call ${partner.name}` : 'Invite Partner to Call'}</h3>
             <p className="call-partner-meta">
-              Partner • Paris, France • Online in PrivateCircle
+              {partner
+                ? `${partnerCity} • Ready in PrivateCircle`
+                : 'Add your partner or friends to start private calls'}
             </p>
           </div>
         </div>
@@ -50,8 +64,10 @@ export const CallsView: React.FC = () => {
         <div className="quick-call-btn-group">
           <button
             className="btn-call-action btn-voice-call"
+            disabled={!partner}
             onClick={() =>
-              startCall('conv-alex-maya', partner.id, partner.name, 'voice')
+              partner &&
+              startCall(getConversationForPartner(partner.id), partner.id, partner.name, 'voice')
             }
           >
             <span>📞</span>
@@ -59,8 +75,10 @@ export const CallsView: React.FC = () => {
           </button>
           <button
             className="btn-call-action btn-video-call"
+            disabled={!partner}
             onClick={() =>
-              startCall('conv-alex-maya', partner.id, partner.name, 'video')
+              partner &&
+              startCall(getConversationForPartner(partner.id), partner.id, partner.name, 'video')
             }
           >
             <span>📹</span>
@@ -116,7 +134,12 @@ export const CallsView: React.FC = () => {
                     <button
                       className="btn-secondary btn-sm"
                       onClick={() =>
-                        startCall('conv-alex-maya', log.partnerId, log.partnerName, log.callType)
+                        startCall(
+                          getConversationForPartner(log.partnerId),
+                          log.partnerId,
+                          log.partnerName,
+                          log.callType
+                        )
                       }
                       title={`Call back ${log.partnerName}`}
                     >
@@ -132,9 +155,11 @@ export const CallsView: React.FC = () => {
 
       {/* Technical Architecture Note */}
       <div className="call-architecture-banner">
-        <span className="tech-badge">PROTOTYPE NOTICE</span>
+        <span className="tech-badge">{authMode === 'supabase' ? 'LIVE WEBRTC' : 'PROTOTYPE NOTICE'}</span>
         <p>
-          This is an interactive simulation of the PrivateCircle calling engine. When moving to real production, this module directly integrates with WebRTC peer connections and media streaming.
+          {authMode === 'supabase'
+            ? 'Direct peer-to-peer WebRTC calling is active with PrivateCircle Realtime signaling and STUN connectivity.'
+            : 'Running in local prototype mode with simulated call controls. Connect Supabase to enable live two-device WebRTC calling.'}
         </p>
       </div>
     </div>

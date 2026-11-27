@@ -1,35 +1,18 @@
 import React from 'react';
 import { User } from '../../types';
+import { DistanceService } from '../../services/distanceService';
 
 interface RelationshipDistancePanelProps {
   currentUser: User;
   partner: User;
+  isCloudMode?: boolean;
   onOpenLocationSettings: () => void;
-}
-
-// Great-circle distance using Haversine formula
-function calculateDistanceKm(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number
-): number {
-  const R = 6371; // Earth radius in km
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c);
 }
 
 export const RelationshipDistancePanel: React.FC<RelationshipDistancePanelProps> = ({
   currentUser,
   partner,
+  isCloudMode = false,
   onOpenLocationSettings,
 }) => {
   const myLoc = currentUser.locationSettings;
@@ -76,19 +59,15 @@ export const RelationshipDistancePanel: React.FC<RelationshipDistancePanelProps>
             </span>
           </div>
         </div>
-        <span className="panel-badge-demo">Demo Data</span>
+        <span className="panel-badge-demo">{isCloudMode ? 'Consent Protected' : 'Demo Data'}</span>
       </div>
     );
   }
 
-  // Both users have shared their locations
-  const distanceKm = calculateDistanceKm(
-    myLoc.coordinates!.latitude,
-    myLoc.coordinates!.longitude,
-    partnerLoc.coordinates!.latitude,
-    partnerLoc.coordinates!.longitude
+  const distance = DistanceService.calculateDistance(
+    myLoc.coordinates!,
+    partnerLoc.coordinates!
   );
-  const distanceMiles = Math.round(distanceKm * 0.621371);
 
   return (
     <div className="relationship-panel panel-connected">
@@ -96,8 +75,8 @@ export const RelationshipDistancePanel: React.FC<RelationshipDistancePanelProps>
         <span className="panel-heart-icon">💖</span>
         <div className="panel-text">
           <div className="distance-highlight">
-            <strong>~{distanceKm.toLocaleString()} km</strong>
-            <span className="distance-miles">({distanceMiles.toLocaleString()} miles) apart</span>
+            <strong>~{distance.formattedKm} km</strong>
+            <span className="distance-miles">({distance.formattedMiles} miles) apart</span>
           </div>
           <span className="panel-cities">
             {myLoc.coordinates!.city.replace(' (Demo)', '')} ⇄ {partnerLoc.coordinates!.city.replace(' (Demo)', '')}
@@ -106,7 +85,9 @@ export const RelationshipDistancePanel: React.FC<RelationshipDistancePanelProps>
       </div>
 
       <div className="panel-right-meta">
-        <span className="demo-data-tag">Demo GPS Calculation</span>
+        <span className="demo-data-tag">
+          {isCloudMode ? 'Live GPS Calculation' : 'Demo GPS Calculation'}
+        </span>
         <button
           type="button"
           className="btn-link btn-change-loc"

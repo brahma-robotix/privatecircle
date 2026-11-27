@@ -1,14 +1,76 @@
-import React from 'react';
-import { useApp } from '../../context/AppContext';
+import React, { useEffect, useRef, useState } from 'react';
+import { useAuth, useCalling } from '../../context/AppContext';
+import { webrtcService } from '../../services/webrtcService';
 
 export const CallModal: React.FC = () => {
+  const { authMode } = useAuth();
   const {
     activeCall,
     acceptCall,
     endCall,
     toggleCallMute,
     toggleCallVideo,
-  } = useApp();
+  } = useCalling();
+
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const [hasLocalStream, setHasLocalStream] = useState(false);
+  const [hasRemoteStream, setHasRemoteStream] = useState(false);
+
+  const isVideo = activeCall?.callType === 'video';
+  const isCloudCall = authMode === 'supabase';
+
+  useEffect(() => {
+    if (!activeCall) return;
+
+    const attachLocal = (stream: MediaStream | null) => {
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+      }
+      setHasLocalStream(Boolean(stream));
+    };
+
+    const attachRemote = (stream: MediaStream | null) => {
+      if (remoteVideoRef.current) {
+        remoteVideoRef.current.srcObject = stream;
+      }
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = stream;
+      }
+      setHasRemoteStream(Boolean(stream && stream.getTracks().length > 0));
+    };
+
+    attachLocal(webrtcService.getLocalStream());
+    attachRemote(webrtcService.getRemoteStream());
+
+    const unsubscribeRemote = webrtcService.addRemoteStreamListener(attachRemote);
+
+    // In mock mode, optionally preview local media when connected if browser hardware exists
+    if (!isCloudCall && activeCall.status === 'connected' && !webrtcService.getLocalStream()) {
+      void webrtcService.startLocalStream(isVideo).then(attachLocal);
+    }
+
+    return () => {
+      unsubscribeRemote();
+      if (activeCall.status === 'ended') {
+        setHasLocalStream(false);
+        setHasRemoteStream(false);
+      }
+    };
+  }, [activeCall?.id, activeCall?.status, isVideo, isCloudCall]);
+
+  useEffect(() => {
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = webrtcService.getLocalStream();
+    }
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = webrtcService.getRemoteStream();
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = webrtcService.getRemoteStream();
+    }
+  });
 
   if (!activeCall) return null;
 
@@ -18,14 +80,25 @@ export const CallModal: React.FC = () => {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const isVideo = activeCall.callType === 'video';
-
   return (
     <div className="call-overlay" role="dialog" aria-modal="true">
       <div className="call-card">
-        {/* Prototype Disclaimer Banner */}
+        {/* Remote audio sink for both voice and video calls */}
+        <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
+
+        {/* Call Mode / Connection Status Banner */}
         <div className="call-prototype-badge">
-          <span>⚠️ PROTOTYPE DEMO: Simulated Calling Interface (No hardware media stream)</span>
+          {isCloudCall ? (
+            hasRemoteStream || activeCall.connectionState === 'connected' ? (
+              <span>🟢 LIVE WEBRTC: Peer-to-Peer Encrypted Stream Connected</span>
+            ) : (
+              <span>📡 WEBRTC SIGNALING: Private End-to-End Session</span>
+            )
+          ) : hasLocalStream ? (
+            <span>🟢 LIVE WEBRTC: Media Stream Connected</span>
+          ) : (
+            <span>⚠️ PROTOTYPE DEMO: Simulated Calling Interface (No hardware media stream)</span>
+          )}
         </div>
 
         <div className="call-header-info">
@@ -46,14 +119,22 @@ export const CallModal: React.FC = () => {
           </span>
         </div>
 
-        {/* Video simulation preview box if video call */}
+        {/* Video preview box when video call is connected */}
         {isVideo && activeCall.status === 'connected' && (
           <div className="call-video-preview">
             <div className="video-placeholder-partner">
-              {activeCall.isVideoOff ? (
+              {activeCall.isVideoOff && !hasRemoteStream ? (
                 <div className="video-off-notice">
                   <span>📷 Camera is turned off</span>
                 </div>
+              ) : hasRemoteStream ? (
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  className="video-mock-feed"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
               ) : (
                 <div className="video-mock-feed">
                   <span className="video-feed-name">{activeCall.partnerName}</span>
@@ -64,7 +145,17 @@ export const CallModal: React.FC = () => {
               )}
             </div>
             <div className="video-placeholder-self">
-              <span>You</span>
+              {hasLocalStream && !activeCall.isVideoOff ? (
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '6px' }}
+                />
+              ) : (
+                <span>{activeCall.isVideoOff ? 'Cam Off' : 'You'}</span>
+              )}
             </div>
           </div>
         )}
@@ -73,13 +164,15 @@ export const CallModal: React.FC = () => {
         <div className="call-controls-container">
           {activeCall.status === 'outgoing' && (
             <div className="call-action-row">
-              <button
-                className="btn-call-action btn-call-accept"
-                onClick={acceptCall}
-                title="Simulate partner answering the call"
-              >
-                ✓ Simulate Answer
-              </button>
+              {!isCloudCall && (
+                <button
+                  className="btn-call-action btn-call-accept"
+                  onClick={acceptCall}
+                  title="Simulate partner answering the call"
+                >
+                  ✓ Simulate Answer
+                </button>
+              )}
               <button
                 className="btn-call-action btn-call-decline"
                 onClick={endCall}

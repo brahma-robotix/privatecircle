@@ -7,7 +7,7 @@ interface ProfileModalProps {
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({ onClose }) => {
-  const { currentUser, resetToMockData } = useApp();
+  const { currentUser, authMode, resetToMockData } = useApp();
 
   if (!currentUser) return null;
 
@@ -75,19 +75,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ onClose }) => {
             </div>
             <div className="detail-item">
               <span className="detail-label">Storage Engine:</span>
-              <span className="detail-value">Local Browser Storage (Step 1 Prototype)</span>
+              <span className="detail-value">
+                {authMode === 'supabase'
+                  ? 'Supabase Cloud Database & Private Storage'
+                  : 'Local Browser Storage (Demo Mode)'}
+              </span>
             </div>
           </div>
 
-          <div className="prototype-reset-box">
-            <h4>Prototype Data Controls</h4>
-            <p>
-              If you have sent test messages or modified members in the admin panel and want to reset back to clean demo data:
-            </p>
-            <button className="btn-action btn-danger" onClick={handleReset}>
-              🔄 Reset to Default Mock Data
-            </button>
-          </div>
+          {authMode === 'mock' && (
+            <div className="prototype-reset-box">
+              <h4>Prototype Data Controls</h4>
+              <p>
+                If you have sent test messages or modified members in the admin panel and want to reset back to clean demo data:
+              </p>
+              <button className="btn-action btn-danger" onClick={handleReset}>
+                🔄 Reset to Default Mock Data
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="modal-footer">

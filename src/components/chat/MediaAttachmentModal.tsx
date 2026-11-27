@@ -188,29 +188,33 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
                   Click to select an image or short video from your device
                 </p>
                 <span className="dropzone-sub">
-                  Videos must be under 60 seconds. Files are kept local.
+                  {authMode === 'supabase'
+                    ? 'Videos must be under 60 seconds. Stored securely in private circle storage.'
+                    : 'Videos must be under 60 seconds. Files are kept local.'}
                 </span>
               </div>
 
-              <div className="quick-demo-media-section">
-                <span>Or use prototype demo sample:</span>
-                <div className="quick-sample-buttons">
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() => handleSelectDemoSample('photo')}
-                  >
-                    🌅 Sample Photo (Sunset)
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() => handleSelectDemoSample('video')}
-                  >
-                    🎥 Sample Short Video (15s)
-                  </button>
+              {authMode === 'mock' && (
+                <div className="quick-demo-media-section">
+                  <span>Or use prototype demo sample:</span>
+                  <div className="quick-sample-buttons">
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => handleSelectDemoSample('photo')}
+                    >
+                      🌅 Sample Photo (Sunset)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => handleSelectDemoSample('video')}
+                    >
+                      🎥 Sample Short Video (15s)
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           ) : (
             <div className="media-preview-container">

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AppProvider, useApp } from './context/AppContext';
+import { AppProvider, useAuth, useCircleHub } from './context/AppContext';
 import { AlertBanner } from './components/common/AlertBanner';
 import { Header } from './components/common/Header';
 import { LoginScreen } from './components/auth/LoginScreen';
@@ -24,7 +24,8 @@ import { LoadingScreen } from './components/common/LoadingScreen';
 import './App.css';
 
 const MainAppContent: React.FC = () => {
-  const { currentUser, currentView, activeCall, isAuthChecking } = useApp();
+  const { currentUser, isAuthChecking } = useAuth();
+  const { currentView } = useCircleHub();
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   if (isAuthChecking) {
@@ -34,8 +35,6 @@ const MainAppContent: React.FC = () => {
   if (!currentUser) {
     return <LoginScreen />;
   }
-
-  const isAdmin = currentUser.role === 'admin';
 
   // Render content area based on currentView
   const renderMainView = () => {
@@ -101,8 +100,8 @@ const MainAppContent: React.FC = () => {
 
       <NotificationsModal />
 
-      {/* Mock Calling Modal */}
-      {activeCall && <CallModal />}
+      {/* Voice & Video Calling Modal */}
+      <CallModal />
     </div>
   );
 };

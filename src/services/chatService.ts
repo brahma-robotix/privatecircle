@@ -1,4 +1,5 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import { MediaStorageService } from './mediaStorageService';
 import { Conversation, Message, Attachment, MessageReplyPreview } from '../types';
 import { RealtimeChannel } from '@supabase/supabase-js';
 
@@ -7,6 +8,37 @@ export interface ChatServiceCallbacks {
   onMessageUpdate?: (message: Message) => void;
   onMessageDelete?: (messageId: string) => void;
   onReactionChange?: () => void;
+}
+
+const isDirectMediaUrl = (value: string): boolean =>
+  value.startsWith('http://') ||
+  value.startsWith('https://') ||
+  value.startsWith('blob:') ||
+  value.startsWith('data:');
+
+async function resolveAttachmentRows(
+  rows: Record<string, any>[]
+): Promise<(Attachment & { messageId: string })[]> {
+  return Promise.all(
+    rows.map(async (row) => {
+      const filePath = row.file_path || '';
+      const resolvedUrl =
+        filePath && !isDirectMediaUrl(filePath)
+          ? (await MediaStorageService.getSignedUrl(filePath)) || filePath
+          : filePath;
+
+      return {
+        messageId: row.message_id,
+        id: row.id,
+        type: row.file_type as 'image' | 'video' | 'audio',
+        url: resolvedUrl,
+        name: row.original_filename || 'Attachment',
+        sizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
+        durationSeconds: row.duration_seconds ? Number(row.duration_seconds) : undefined,
+        waveform: row.waveform || undefined,
+      };
+    })
+  );
 }
 
 export const ChatService = {
@@ -255,21 +287,14 @@ export const ChatService = {
         .select('*')
         .in('message_id', msgIds);
 
-      // Group attachments by message_id
+      // Group attachments by message_id and resolve private storage signed URLs
+      const resolvedAttachments = await resolveAttachmentRows(attRows || []);
       const attachmentMap: Record<string, Attachment[]> = {};
-      (attRows || []).forEach((row) => {
-        if (!attachmentMap[row.message_id]) {
-          attachmentMap[row.message_id] = [];
+      resolvedAttachments.forEach(({ messageId, ...att }) => {
+        if (!attachmentMap[messageId]) {
+          attachmentMap[messageId] = [];
         }
-        attachmentMap[row.message_id].push({
-          id: row.id,
-          type: row.file_type as 'image' | 'video' | 'audio',
-          url: row.file_path,
-          name: row.original_filename || 'Attachment',
-          sizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
-          durationSeconds: row.duration_seconds ? Number(row.duration_seconds) : undefined,
-          waveform: row.waveform || undefined,
-        });
+        attachmentMap[messageId].push(att);
       });
 
       // Group reactions by message_id -> emoji -> [userIds]
@@ -438,15 +463,8 @@ export const ChatService = {
                 .select('*')
                 .eq('message_id', raw.id);
 
-              attachments = (attRows || []).map((row) => ({
-                id: row.id,
-                type: row.file_type as 'image' | 'video' | 'audio',
-                url: row.file_path,
-                name: row.original_filename || 'Attachment',
-                sizeBytes: Number(row.file_size_bytes),
-                durationSeconds: row.duration_seconds ? Number(row.duration_seconds) : undefined,
-                waveform: row.waveform || undefined,
-              }));
+              const resolved = await resolveAttachmentRows(attRows || []);
+              attachments = resolved.map(({ messageId: _ignored, ...att }) => att);
             }
 
             const message: Message = {
@@ -618,6 +636,47 @@ export const ChatService = {
       return { success: !error, error: error?.message || null };
     } catch (err: any) {
       return { success: false, error: err.message || 'Failed to delete message' };
+    }
+  },
+
+  /**
+   * Add a circle member to a group conversation in public.conversation_participants.
+   */
+  async addParticipantToConversation(
+    conversationId: string,
+    userId: string
+  ): Promise<{ success: boolean; error: string | null }> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { success: false, error: 'Supabase client is not configured' };
+    }
+
+    try {
+      const { data: existing, error: lookupError } = await supabase
+        .from('conversation_participants')
+        .select('user_id')
+        .eq('conversation_id', conversationId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (lookupError) {
+        return { success: false, error: lookupError.message };
+      }
+      if (existing) {
+        return { success: true, error: null };
+      }
+
+      const { error } = await supabase
+        .from('conversation_participants')
+        .insert({
+          conversation_id: conversationId,
+          user_id: userId,
+          role: 'member',
+        });
+
+      return { success: !error, error: error?.message || null };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Failed to add member to group' };
     }
   },
 };

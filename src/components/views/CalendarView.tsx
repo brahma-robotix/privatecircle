@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CalendarEvent } from '../../types';
+import { resolvePartnerContext } from '../../services/distanceService';
 import {
   calculateDaysRemaining,
   canUserViewCalendarEvent,
@@ -12,6 +13,8 @@ export const CalendarView: React.FC = () => {
   const {
     currentUser,
     users,
+    conversations,
+    authMode,
     calendarEvents,
     addCalendarEvent,
     updateCalendarEvent,
@@ -22,8 +25,10 @@ export const CalendarView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Calendar Month State (Defaults to September 2026 for prototype)
-  const [viewDate, setViewDate] = useState<Date>(new Date(2026, 8, 1)); // Sep 2026
+  // Use real current month when live in cloud mode, or Sep 2026 in prototype demo mode
+  const [viewDate, setViewDate] = useState<Date>(() =>
+    authMode === 'supabase' ? new Date() : new Date(2026, 8, 1)
+  );
   const [selectedDayEvents, setSelectedDayEvents] = useState<{ dateStr: string; events: CalendarEvent[] } | null>(null);
 
   // Modal State
@@ -41,9 +46,8 @@ export const CalendarView: React.FC = () => {
 
   if (!currentUser) return null;
 
-  const partnerId =
-    currentUser.partnerId ||
-    (currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin');
+  const { partner } = resolvePartnerContext(currentUser, users, conversations);
+  const partnerId = partner?.id || '';
 
   // Filter events visible to the current user
   const visibleEvents = useMemo(() => {
@@ -82,7 +86,10 @@ export const CalendarView: React.FC = () => {
   const handleOpenAddModal = (defaultDate?: string) => {
     setEditingEventId(null);
     setFormTitle('');
-    setFormDate(defaultDate || '2026-09-28');
+    setFormDate(
+      defaultDate ||
+        (authMode === 'supabase' ? new Date().toISOString().split('T')[0] : '2026-09-28')
+    );
     setFormTime('12:00');
     setFormCategory('travel');
     setFormVisibility('partner');

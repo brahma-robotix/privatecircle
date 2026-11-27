@@ -1,27 +1,25 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { DistanceService } from '../../services/distanceService';
+import { DistanceService, resolvePartnerContext } from '../../services/distanceService';
 import { LocationSettingsModal } from '../location/LocationSettingsModal';
 import { Badge } from '../common/Badge';
 
 export const LocationView: React.FC = () => {
-  const { currentUser, users, updateLocationSettings, stopLocationSharing } = useApp();
+  const { currentUser, users, conversations, updateLocationSettings, stopLocationSharing } = useApp();
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [updatingLocation, setUpdatingLocation] = useState(false);
   const [locationFeedback, setLocationFeedback] = useState<string | null>(null);
 
   if (!currentUser) return null;
 
-  const partnerId =
-    currentUser.partnerId ||
-    (currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin');
-  const partner = users.find((u) => u.id === partnerId) || users[1];
+  const { partner } = resolvePartnerContext(currentUser, users, conversations);
+  const partnerLabel = partner?.name || 'your partner';
 
   const myLoc = currentUser.locationSettings;
   const partnerLoc = partner?.locationSettings;
 
-  const isSharedByMe = myLoc?.enabled;
-  const isSharedByPartner = partnerLoc?.enabled;
+  const isSharedByMe = Boolean(myLoc?.enabled);
+  const isSharedByPartner = Boolean(partnerLoc?.enabled);
   const bothShared = isSharedByMe && isSharedByPartner;
 
   const distanceInfo =
@@ -29,8 +27,8 @@ export const LocationView: React.FC = () => {
       ? DistanceService.calculateDistance(myLoc.coordinates, partnerLoc.coordinates)
       : null;
 
-  const myCity = myLoc?.coordinates?.city || 'New York, USA';
-  const partnerCity = partnerLoc?.coordinates?.city || 'Paris, France';
+  const myCity = myLoc?.coordinates?.city?.replace(' (Demo)', '') || 'Your Shared Location';
+  const partnerCity = partnerLoc?.coordinates?.city?.replace(' (Demo)', '') || 'Partner Location';
 
   // Instant 1-click browser GPS update
   const handleUpdateLiveLocation = () => {
@@ -79,7 +77,7 @@ export const LocationView: React.FC = () => {
         <div className="view-title-group">
           <h2>Location & Long-Distance Hub</h2>
           <p className="view-description">
-            Private, consent-driven proximity tracking between you and {partner?.name}.
+            Private, consent-driven proximity tracking between you and {partnerLabel}.
           </p>
         </div>
 
@@ -133,7 +131,7 @@ export const LocationView: React.FC = () => {
                 ? 'Live Proximity Active'
                 : !isSharedByMe
                 ? 'Your location sharing is turned off'
-                : `Waiting for ${partner?.name} to share location`}
+                : `Waiting for ${partnerLabel} to share location`}
             </span>
           </div>
 
@@ -159,7 +157,7 @@ export const LocationView: React.FC = () => {
                 <span className="pin-icon">📍</span>
                 <span className="city-title">{myCity}</span>
                 <span className="city-coords">
-                  {myLoc?.coordinates?.latitude.toFixed(2)}°N, {myLoc?.coordinates?.longitude.toFixed(2)}°W
+                  {DistanceService.formatCoordinatePair(myLoc?.coordinates)}
                 </span>
               </div>
 
@@ -173,7 +171,7 @@ export const LocationView: React.FC = () => {
                 <span className="pin-icon">📍</span>
                 <span className="city-title">{partnerCity}</span>
                 <span className="city-coords">
-                  {partnerLoc?.coordinates?.latitude.toFixed(2)}°N, {partnerLoc?.coordinates?.longitude.toFixed(2)}°E
+                  {DistanceService.formatCoordinatePair(partnerLoc?.coordinates)}
                 </span>
               </div>
             </div>
@@ -200,7 +198,7 @@ export const LocationView: React.FC = () => {
             <p>
               {!isSharedByMe
                 ? 'Enable location sharing in your settings to view your distance with your partner.'
-                : `Your location is enabled. Waiting for ${partner?.name} to share back.`}
+                : `Your location is enabled. Waiting for ${partnerLabel} to share back.`}
             </p>
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
               <button

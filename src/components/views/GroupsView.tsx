@@ -8,6 +8,7 @@ export const GroupsView: React.FC = () => {
     conversations,
     users,
     currentUser,
+    authMode,
     setActiveConversationId,
     setCurrentView,
   } = useApp();
@@ -15,13 +16,18 @@ export const GroupsView: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(false);
 
   const groupConversations = conversations.filter((c) => c.type === 'group');
-  const mainGroup = groupConversations[0] || {
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  const fallbackGroup = {
     id: 'conv-group-inner-circle',
     name: 'Our Inner Circle',
-    participantIds: ['user-admin', 'user-girlfriend', 'user-friend1', 'user-friend2'],
-    description: 'The exclusive invite-only space for Alex, Maya, Sam, and Jordan.',
-    type: 'group',
+    participantIds: users.map((u) => u.id),
+    description: 'The exclusive invite-only space for your trusted circle.',
+    type: 'group' as const,
   };
+  const mainGroup =
+    groupConversations.find((g) => g.id === selectedGroupId) ||
+    groupConversations[0] ||
+    fallbackGroup;
 
   const groupMembers = users.filter((u) => mainGroup.participantIds.includes(u.id));
 
@@ -48,6 +54,21 @@ export const GroupsView: React.FC = () => {
         </button>
       </div>
 
+      {groupConversations.length > 1 && (
+        <div className="album-tabs-group" style={{ marginBottom: '16px' }}>
+          {groupConversations.map((group) => (
+            <button
+              key={group.id}
+              type="button"
+              className={`album-tab ${group.id === mainGroup.id ? 'active' : ''}`}
+              onClick={() => setSelectedGroupId(group.id)}
+            >
+              👥 {group.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Main Group Circle Card */}
       <div className="group-detail-card">
         <div className="group-card-top">
@@ -63,7 +84,7 @@ export const GroupsView: React.FC = () => {
             <div className="group-card-meta">
               <span>👥 {groupMembers.length} Members</span>
               <span>•</span>
-              <span>🔒 Private & Local</span>
+              <span>{authMode === 'supabase' ? '🔒 Private Cloud Circle' : '🔒 Private & Local'}</span>
             </div>
           </div>
 
@@ -107,7 +128,9 @@ export const GroupsView: React.FC = () => {
                       <span className="you-pill">You</span>
                     )}
                   </div>
-                  <span className="member-email">{member.email}</span>
+                  <span className="member-email">
+                    {member.email || member.bio || 'Trusted Circle Member'}
+                  </span>
                   <div className="member-badge-row">
                     <Badge
                       label={member.role === 'admin' ? 'Admin' : 'Member'}

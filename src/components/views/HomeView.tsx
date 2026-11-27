@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { DistanceService } from '../../services/distanceService';
-import { Badge } from '../common/Badge';
+import { DistanceService, resolvePartnerContext } from '../../services/distanceService';
 
 export const HomeView: React.FC = () => {
   const {
     currentUser,
     users,
+    conversations,
+    authMode,
     setCurrentView,
     setActiveConversationId,
     startCall,
@@ -19,35 +20,39 @@ export const HomeView: React.FC = () => {
 
   if (!currentUser) return null;
 
-  // Find partner (Maya if user is Alex, Alex if user is Maya, or default first other)
-  const partnerId =
-    currentUser.partnerId ||
-    (currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin');
-  const partner = users.find((u) => u.id === partnerId) || users[1];
+  const { partner, directConversationId, circleConversation } = resolvePartnerContext(
+    currentUser,
+    users,
+    conversations
+  );
 
-  const partnerCity = partner?.locationSettings?.coordinates?.city || 'Paris, France';
-  const myCity = currentUser?.locationSettings?.coordinates?.city || 'New York, USA';
+  const myCityRaw = currentUser.locationSettings?.coordinates?.city;
+  const partnerCityRaw = partner?.locationSettings?.coordinates?.city;
 
-  const partnerTime = DistanceService.getCityTime(partnerCity);
+  const myCity = myCityRaw ? myCityRaw.replace(' (Demo)', '') : 'Your Local Time';
+  const partnerCity = partnerCityRaw ? partnerCityRaw.replace(' (Demo)', '') : 'Location hidden';
+  const myCityShort = myCity.split(',')[0];
+  const partnerCityShort = partnerCity.split(',')[0];
+
   const myTime = DistanceService.getCityTime(myCity);
+  const partnerTime = DistanceService.getCityTime(partnerCityRaw || '');
 
-  // Distance calculation if both enabled
   const bothEnabled =
-    currentUser.locationSettings?.enabled && partner?.locationSettings?.enabled;
+    Boolean(currentUser.locationSettings?.enabled) && Boolean(partner?.locationSettings?.enabled);
   const distanceInfo =
     bothEnabled &&
     currentUser.locationSettings?.coordinates &&
-    partner.locationSettings?.coordinates
+    partner?.locationSettings?.coordinates
       ? DistanceService.calculateDistance(
           currentUser.locationSettings.coordinates,
           partner.locationSettings.coordinates
         )
       : null;
 
-  // Days together
-  const daysInfo = DistanceService.calculateDaysTogether(
-    currentUser.relationshipStartDate || '2024-02-14'
-  );
+  const effectiveStartDate =
+    currentUser.relationshipStartDate || (authMode === 'mock' ? '2024-02-14' : undefined);
+  const daysInfo = DistanceService.calculateDaysTogether(effectiveStartDate);
+  const formattedStartDate = DistanceService.formatStartDate(effectiveStartDate);
 
   const handleSendTouch = () => {
     setTouchSent(true);
@@ -55,8 +60,22 @@ export const HomeView: React.FC = () => {
   };
 
   const handleOpenPartnerChat = () => {
-    setActiveConversationId('conv-alex-maya');
-    setCurrentView('chat');
+    const targetConvId = directConversationId || circleConversation?.id || null;
+    if (targetConvId) {
+      setActiveConversationId(targetConvId);
+      setCurrentView('chat');
+    } else {
+      setCurrentView('groups');
+    }
+  };
+
+  const handleOpenCircleChat = () => {
+    if (circleConversation) {
+      setActiveConversationId(circleConversation.id);
+      setCurrentView('chat');
+    } else {
+      setCurrentView('groups');
+    }
   };
 
   const latestMemory = memories[0];
@@ -79,25 +98,31 @@ export const HomeView: React.FC = () => {
               >
                 {currentUser.name.charAt(0)}
               </div>
-              <div className="hero-avatar-connector">
-                <span>⇄</span>
-              </div>
-              <div
-                className="hero-avatar partner-avatar"
-                style={{ backgroundColor: partner?.avatarBg || '#ec4899' }}
-              >
-                {partner?.name.charAt(0) || 'M'}
-              </div>
+              {partner && (
+                <>
+                  <div className="hero-avatar-connector">
+                    <span>⇄</span>
+                  </div>
+                  <div
+                    className="hero-avatar partner-avatar"
+                    style={{ backgroundColor: partner.avatarBg || '#ec4899' }}
+                  >
+                    {partner.name.charAt(0)}
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="hero-text-block">
               <h2 className="hero-title">
-                Connected with {partner?.name}
+                {partner ? `Connected with ${partner.name}` : `Welcome, ${currentUser.name}`}
               </h2>
               <p className="hero-subtitle">
                 {bothEnabled && distanceInfo
-                  ? `${distanceInfo.formattedKm} km apart (${myCity.split(',')[0]} ⇄ ${partnerCity.split(',')[0]})`
-                  : 'Long distance connection active'}
+                  ? `${distanceInfo.formattedKm} km apart (${myCityShort} ⇄ ${partnerCityShort})`
+                  : partner
+                    ? 'Private circle connection active'
+                    : 'Invite your partner or friends to start connecting'}
               </p>
             </div>
           </div>
@@ -110,15 +135,22 @@ export const HomeView: React.FC = () => {
             >
               💬 Open Chat
             </button>
-            <button
-              className="btn-hero btn-call"
-              onClick={() =>
-                startCall('conv-alex-maya', partner.id, partner.name, 'video')
-              }
-              title="Start Video Call"
-            >
-              📹 Video Call
-            </button>
+            {partner && (
+              <button
+                className="btn-hero btn-call"
+                onClick={() =>
+                  startCall(
+                    directConversationId || circleConversation?.id || 'direct-call',
+                    partner.id,
+                    partner.name,
+                    'video'
+                  )
+                }
+                title="Start Video Call"
+              >
+                📹 Video Call
+              </button>
+            )}
           </div>
         </div>
 
@@ -130,17 +162,25 @@ export const HomeView: React.FC = () => {
               <span className="stat-value">{daysInfo.days}</span>
               <span className="stat-unit">Days</span>
             </div>
-            <span className="stat-sub">Since February 14, 2024</span>
+            <span className="stat-sub">
+              {effectiveStartDate ? `Since ${formattedStartDate}` : formattedStartDate}
+            </span>
           </div>
 
           <div className="hero-stat-card">
-            <span className="stat-label">{partner?.name.toUpperCase()}'S TIME</span>
+            <span className="stat-label">
+              {partner ? `${partner.name.toUpperCase()}'S TIME` : 'PARTNER TIME'}
+            </span>
             <div className="stat-value-group">
               <span className="stat-value">{partnerTime.time}</span>
               <span className="stat-unit">{partnerTime.period}</span>
             </div>
             <span className="stat-sub">
-              {partnerTime.isDaytime ? '☀️ Daytime in Paris' : '🌙 Night in Paris'}
+              {partnerCityRaw
+                ? `${partnerTime.isDaytime ? '☀️ Daytime' : '🌙 Night'} in ${partnerCityShort}`
+                : partner
+                  ? 'Share location to display city timezone'
+                  : 'Waiting for partner to join'}
             </span>
           </div>
 
@@ -150,7 +190,7 @@ export const HomeView: React.FC = () => {
               <span className="stat-value">{myTime.time}</span>
               <span className="stat-unit">{myTime.period}</span>
             </div>
-            <span className="stat-sub">{myCity.split(',')[0]}</span>
+            <span className="stat-sub">{myCityShort}</span>
           </div>
 
           <div className="hero-stat-card touch-card">
@@ -161,7 +201,7 @@ export const HomeView: React.FC = () => {
             >
               {touchSent ? '❤️ Touch Sent!' : '💓 Send Heartbeat'}
             </button>
-            <span className="stat-sub">Instant gentle vibration</span>
+            <span className="stat-sub">Instant gentle pulse</span>
           </div>
         </div>
       </section>
@@ -246,17 +286,21 @@ export const HomeView: React.FC = () => {
             </button>
           </div>
 
-          <div className="milestones-mini-list">
-            {milestones.slice(0, 2).map((m) => (
-              <div key={m.id} className="milestone-mini-item">
-                <span className="milestone-mini-icon">{m.icon}</span>
-                <div className="milestone-mini-body">
-                  <span className="milestone-mini-title">{m.title}</span>
-                  <span className="milestone-mini-date">{m.date}</span>
+          {milestones.length > 0 ? (
+            <div className="milestones-mini-list">
+              {milestones.slice(0, 2).map((m) => (
+                <div key={m.id} className="milestone-mini-item">
+                  <span className="milestone-mini-icon">{m.icon}</span>
+                  <div className="milestone-mini-body">
+                    <span className="milestone-mini-title">{m.title}</span>
+                    <span className="milestone-mini-date">{m.date}</span>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <p className="empty-text">Capture your meaningful dates and firsts in Relationship Hub.</p>
+          )}
         </div>
 
         {/* Inner Circle Status */}
@@ -268,10 +312,7 @@ export const HomeView: React.FC = () => {
             </div>
             <button
               className="btn-link"
-              onClick={() => {
-                setActiveConversationId('conv-group-inner-circle');
-                setCurrentView('chat');
-              }}
+              onClick={handleOpenCircleChat}
             >
               Open Circle →
             </button>
@@ -291,7 +332,7 @@ export const HomeView: React.FC = () => {
                   {u.name.charAt(0)}
                 </div>
                 <span className="circle-pill-name">{u.name}</span>
-                {u.id === partnerId && <span className="partner-heart-dot">❤️</span>}
+                {partner && u.id === partner.id && <span className="partner-heart-dot">❤️</span>}
               </div>
             ))}
           </div>
