@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - security/harden-auth-rls-storage
+      - fix/security-migration-review
 
 permissions:
   contents: read
