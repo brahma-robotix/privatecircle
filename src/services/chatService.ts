@@ -12,7 +12,7 @@ export interface ChatServiceCallbacks {
 export const ChatService = {
   /**
    * Fetch conversations the user is a participant in.
-   * If none exist in the database yet, automatically bootstraps the circle conversations.
+   * If none exist in the database yet, creates only the current user's private starter group.
    */
   async fetchConversations(userId: string): Promise<{ conversations: Conversation[]; error: string | null }> {
     const supabase = getSupabaseClient();
@@ -33,7 +33,7 @@ export const ChatService = {
 
       let convIds = (participations || []).map((p) => p.conversation_id);
 
-      // If user has no conversations yet, bootstrap default group & direct conversations
+      // If user has no conversations yet, create a starter group for this user only
       if (convIds.length === 0) {
         await this.bootstrapDefaultConversations(userId);
 
@@ -64,7 +64,7 @@ export const ChatService = {
       const { data: allParticipants } = await supabase
         .from('conversation_participants')
         .select('conversation_id, user_id')
-        .in('id', convIds);
+        .in('conversation_id', convIds);
 
       const participantMap: Record<string, string[]> = {};
       (allParticipants || []).forEach((p) => {
@@ -94,7 +94,7 @@ export const ChatService = {
   },
 
   /**
-   * Bootstraps the default "Our Inner Circle" group conversation for the circle
+   * Creates the current user's starter group without discovering or adding other profiles
    */
   async bootstrapDefaultConversations(userId: string): Promise<void> {
     const supabase = getSupabaseClient();
@@ -141,66 +141,9 @@ export const ChatService = {
           }, { onConflict: 'conversation_id,user_id' });
       }
 
-      // Also fetch other profiles to establish direct conversation with circle partner if available
-      const { data: otherProfiles } = await supabase
-        .from('profiles')
-        .select('id, name')
-        .neq('id', userId)
-        .limit(5);
+      // Direct conversations are created only after an explicit trusted-contact acceptance.
+      // Never enumerate profiles or create chats with unapproved accounts here.
 
-      if (otherProfiles && otherProfiles.length > 0) {
-        for (const other of otherProfiles) {
-          const { data: sharedParts } = await supabase
-            .from('conversation_participants')
-            .select('conversation_id')
-            .eq('user_id', userId);
-
-          const userConvIds = (sharedParts || []).map((p) => p.conversation_id);
-          let directExists = false;
-
-          if (userConvIds.length > 0) {
-            const { data: partnerInSame } = await supabase
-              .from('conversation_participants')
-              .select('conversation_id')
-              .eq('user_id', other.id)
-              .in('conversation_id', userConvIds);
-
-            if (partnerInSame && partnerInSame.length > 0) {
-              const { data: directCheck } = await supabase
-                .from('conversations')
-                .select('id')
-                .in('id', partnerInSame.map(p => p.conversation_id))
-                .eq('type', 'direct')
-                .limit(1);
-
-              if (directCheck && directCheck.length > 0) {
-                directExists = true;
-              }
-            }
-          }
-
-          if (!directExists) {
-            const { data: directConv } = await supabase
-              .from('conversations')
-              .insert({
-                type: 'direct',
-                name: other.name || 'Partner',
-                created_by: userId,
-                last_message: 'Connected in PrivateCircle.',
-                last_message_timestamp: new Date().toISOString(),
-              })
-              .select('id')
-              .single();
-
-            if (directConv?.id) {
-              await supabase.from('conversation_participants').insert([
-                { conversation_id: directConv.id, user_id: userId, role: 'member' },
-                { conversation_id: directConv.id, user_id: other.id, role: 'member' },
-              ]);
-            }
-          }
-        }
-      }
     } catch (e) {
       console.warn('[ChatService] Bootstrap error:', e);
     }
