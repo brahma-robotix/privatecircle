@@ -61,10 +61,14 @@ export const ChatService = {
       }
 
       // 3. Fetch all participants for these conversations
-      const { data: allParticipants } = await supabase
+      const { data: allParticipants, error: participantsError } = await supabase
         .from('conversation_participants')
         .select('conversation_id, user_id')
         .in('conversation_id', convIds);
+
+      if (participantsError) {
+        return { conversations: [], error: participantsError.message };
+      }
 
       const participantMap: Record<string, string[]> = {};
       (allParticipants || []).forEach((p) => {
@@ -90,6 +94,27 @@ export const ChatService = {
       return { conversations, error: null };
     } catch (err: any) {
       return { conversations: [], error: err.message || 'Failed to fetch conversations' };
+    }
+  },
+
+  /**
+   * Admin-only direct conversation creation. Authorization is enforced by the
+   * admin_create_direct_conversation database function, not by the client.
+   */
+  async createAdminDirectConversation(targetUserId: string): Promise<{ conversationId: string | null; error: string | null }> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { conversationId: null, error: 'Supabase client is not configured' };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('admin_create_direct_conversation', {
+        p_target_user_id: targetUserId,
+      });
+      if (error) return { conversationId: null, error: error.message };
+      return { conversationId: data as string, error: null };
+    } catch (err: any) {
+      return { conversationId: null, error: err.message || 'Failed to create admin conversation' };
     }
   },
 
