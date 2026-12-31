@@ -601,10 +601,11 @@ RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   new_conversation_id uuid;
   admin_user_id uuid := (SELECT auth.uid());
+  target_name text;
 BEGIN
   IF admin_user_id IS NULL OR NOT public.is_active_user() OR NOT public.is_admin() THEN
     RAISE EXCEPTION 'Active administrator access required' USING ERRCODE = '42501';
@@ -614,15 +615,16 @@ BEGIN
     RAISE EXCEPTION 'Choose another active member';
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1 FROM public.profiles p
-    WHERE p.id = p_target_user_id AND p.status = 'active'
-  ) THEN
+  SELECT p.name INTO target_name
+  FROM public.profiles p
+  WHERE p.id = p_target_user_id AND p.status = 'active';
+
+  IF target_name IS NULL THEN
     RAISE EXCEPTION 'Target member is not active';
   END IF;
 
   INSERT INTO public.conversations (type, name, description, created_by)
-  VALUES ('direct', 'Private admin conversation', '', admin_user_id)
+  VALUES ('direct', target_name, 'Private administrator conversation', admin_user_id)
   RETURNING id INTO new_conversation_id;
 
   INSERT INTO public.conversation_participants (conversation_id, user_id, role)
@@ -632,7 +634,7 @@ BEGIN
 
   RETURN new_conversation_id;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION public.admin_create_direct_conversation(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_create_direct_conversation(uuid) TO authenticated;
 
