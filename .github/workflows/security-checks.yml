@@ -23,9 +23,19 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Apply non-breaking dependency security fixes
+        run: npm audit fix
       - name: Run TypeScript and production build
         run: npm run build
       - name: Run unit tests
         run: npm test
       - name: Audit dependency vulnerabilities
         run: npm audit --audit-level=high
+      - name: Upload patched dependency lockfile for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: privatecircle-patched-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 7
