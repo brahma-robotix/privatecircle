@@ -47,7 +47,7 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles p
     WHERE p.id = (SELECT auth.uid())
@@ -87,12 +87,12 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles p
     WHERE p.id = (SELECT auth.uid()) AND p.status = 'active'
   );
-$;
+$$;
 REVOKE ALL ON FUNCTION public.is_active_user() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
 
@@ -103,13 +103,13 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles owner_profile
     WHERE owner_profile.id = owner_user_id
       AND owner_profile.partner_id = (SELECT auth.uid())
   );
-$;
+$$;
 REVOKE ALL ON FUNCTION public.is_linked_partner(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_linked_partner(uuid) TO authenticated;
 
@@ -243,7 +243,7 @@ RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 BEGIN
   IF (SELECT auth.uid()) IS NULL OR NOT public.is_admin() THEN
     RAISE EXCEPTION 'Administrator access required' USING ERRCODE = '42501';
@@ -281,7 +281,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   user_name text;
   invite_code text := upper(btrim(coalesce(new.raw_user_meta_data->>'invite_code', '')));
@@ -884,13 +884,13 @@ USING (
 );
 
 -- Retire legacy attachment policies if an older schema still has message_attachments.
-DO $
+DO $$
 BEGIN
   IF to_regclass('public.message_attachments') IS NOT NULL THEN
     DROP POLICY IF EXISTS "Participants can read message attachments" ON public.message_attachments;
     DROP POLICY IF EXISTS "Message senders can insert attachments" ON public.message_attachments;
   END IF;
-END $;
+END $$;
 
 -- Memory comments/reactions had RLS enabled but no policies in the base schema.
 -- Grant only access to users who can read the associated memory, with ownership for mutations.
