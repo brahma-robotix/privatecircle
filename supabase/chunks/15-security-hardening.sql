@@ -1002,3 +1002,18 @@ WITH CHECK (
 CREATE POLICY "Users can remove own memory reactions"
 ON public.memory_reactions FOR DELETE TO authenticated
 USING (public.is_active_user() AND user_id = (SELECT auth.uid()));
+
+-- 15) Keep trigger/event-trigger helper functions out of the public RPC surface.
+-- Existing triggers continue to invoke their trigger functions; direct API
+-- execution is unnecessary for anon or authenticated clients.
+DO $$
+BEGIN
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated';
+  END IF;
+
+  IF to_regprocedure('public.set_updated_at()') IS NOT NULL THEN
+    EXECUTE 'ALTER FUNCTION public.set_updated_at() SET search_path = pg_catalog';
+    EXECUTE 'REVOKE ALL ON FUNCTION public.set_updated_at() FROM PUBLIC, anon, authenticated';
+  END IF;
+END $$;
