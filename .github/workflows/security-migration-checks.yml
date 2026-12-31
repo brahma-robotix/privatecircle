@@ -1,0 +1,40 @@
+name: PrivateCircle migration and dependency checks
+
+on:
+  push:
+    branches:
+      - fix/security-migration-review
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Apply non-breaking dependency security fixes
+        run: npm audit fix
+      - name: Run TypeScript and production build
+        run: npm run build
+      - name: Run unit tests
+        run: npm test
+      - name: Audit dependency vulnerabilities
+        run: npm audit --audit-level=high
+      - name: Upload patched dependency lockfile for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: privatecircle-patched-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 7
