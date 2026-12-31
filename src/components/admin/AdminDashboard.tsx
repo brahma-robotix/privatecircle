@@ -17,6 +17,7 @@ export const AdminDashboard: React.FC = () => {
     removeMember,
     authMode,
     refreshAdminData,
+    openAdminDirectConversation,
   } = useApp();
 
   const [notification, setNotification] = useState<string | null>(null);
@@ -24,6 +25,7 @@ export const AdminDashboard: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [latestCode, setLatestCode] = useState<string | null>(null);
   const [viewedLocations, setViewedLocations] = useState<Record<string, boolean>>({});
+  const [openingChatFor, setOpeningChatFor] = useState<string | null>(null);
 
   // Access check
   if (!currentUser || currentUser.role !== 'admin') {
@@ -147,6 +149,18 @@ export const AdminDashboard: React.FC = () => {
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleMessageMember = async (member: User) => {
+    setOpeningChatFor(member.id);
+    try {
+      const result = await openAdminDirectConversation(member.id);
+      if (result.error) {
+        showFeedback(`⚠️ Could not open chat: ${result.error}`);
+      }
+    } finally {
+      setOpeningChatFor(null);
     }
   };
 
@@ -331,6 +345,14 @@ export const AdminDashboard: React.FC = () => {
                         <span className="self-action-note">Current Session</span>
                       ) : (
                         <div className="action-buttons-group">
+                          <button
+                            className="btn-action btn-primary"
+                            onClick={() => handleMessageMember(user)}
+                            disabled={user.status !== 'active' || openingChatFor === user.id}
+                            title="Start a private conversation with this active member"
+                          >
+                            {openingChatFor === user.id ? 'Opening...' : 'Message'}
+                          </button>
                           <button
                             className={`btn-action ${user.status === 'active' ? 'btn-warn' : 'btn-success'}`}
                             onClick={() =>
