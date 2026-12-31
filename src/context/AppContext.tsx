@@ -146,6 +146,7 @@ export interface AppState {
   toggleSuspendMember: (userId: string) => Promise<{ success: boolean; error: string | null }>;
   removeMember: (userId: string) => void;
   refreshAdminData: () => Promise<void>;
+  openAdminDirectConversation: (targetUserId: string) => Promise<{ error: string | null }>;
 
   // Media Storage
   uploadAttachment: (
@@ -565,6 +566,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!invitesRes.error) {
       setInvitations(invitesRes.invitations);
     }
+  };
+
+  const openAdminDirectConversation = async (targetUserId: string) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      return { error: 'Administrator access required' };
+    }
+    if (authMode !== 'supabase') {
+      return { error: 'Admin direct messaging requires a connected Supabase session' };
+    }
+
+    const target = users.find((user) => user.id === targetUserId);
+    if (!target || target.status !== 'active') {
+      return { error: 'Choose an active member' };
+    }
+
+    const created = await ChatService.createAdminDirectConversation(targetUserId);
+    if (created.error || !created.conversationId) {
+      return { error: created.error || 'Could not create the conversation' };
+    }
+
+    const refreshed = await ChatService.fetchConversations(currentUser.id);
+    if (!refreshed.error) {
+      setConversations(refreshed.conversations);
+    } else {
+      setConversations((previous) => [
+        {
+          id: created.conversationId!,
+          type: 'direct',
+          name: target.name,
+          description: 'Private conversation with a circle member',
+          participantIds: [currentUser.id, targetUserId],
+        },
+        ...previous.filter((conversation) => conversation.id !== created.conversationId),
+      ]);
+    }
+
+    setActiveConversationId(created.conversationId);
+    setCurrentView('chat');
+    setIsMobileSidebarOpen(false);
+    return { error: null };
   };
 
   useEffect(() => {
@@ -1398,6 +1439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleSuspendMember,
         removeMember,
         refreshAdminData,
+        openAdminDirectConversation,
         uploadAttachment,
         addLoveNote,
         toggleFavoriteNote,
