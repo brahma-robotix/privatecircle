@@ -557,12 +557,8 @@ ON public.conversation_participants FOR INSERT TO authenticated
 WITH CHECK (
   public.is_active_user()
   AND (
+    -- Admins may add any active member, including to an admin-initiated direct chat.
     public.is_admin()
-    OR EXISTS (
-      SELECT 1 FROM public.conversations c
-      WHERE c.id = conversation_id
-        AND c.created_by = (SELECT auth.uid())
-    )
     OR (
       user_id = (SELECT auth.uid())
       AND EXISTS (
@@ -570,8 +566,75 @@ WITH CHECK (
         WHERE c.id = conversation_id AND c.is_circle = true AND c.type = 'group'
       )
     )
+    OR EXISTS (
+      -- Non-admin creators may add only themselves or an accepted, unblocked
+      -- trusted contact. Being able to create a conversation is not enough
+      -- to discover or message arbitrary PrivateCircle members.
+      SELECT 1
+      FROM public.conversations c
+      WHERE c.id = conversation_id
+        AND c.created_by = (SELECT auth.uid())
+        AND (
+          user_id = (SELECT auth.uid())
+          OR (
+            NOT public.is_blocked_either_way((SELECT auth.uid()), user_id)
+            AND EXISTS (
+              SELECT 1
+              FROM public.trusted_contacts tc
+              WHERE tc.status = 'accepted'
+                AND (
+                  (tc.requester_id = (SELECT auth.uid()) AND tc.recipient_id = user_id)
+                  OR (tc.recipient_id = (SELECT auth.uid()) AND tc.requester_id = user_id)
+                )
+            )
+          )
+        )
+    )
   )
 );
+
+-- Admins can initiate a private conversation with any active member.
+-- The admin becomes a participant, so RLS still limits message access to
+-- the two participants rather than granting admins access to other chats.
+CREATE OR REPLACE FUNCTION public.admin_create_direct_conversation(p_target_user_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $
+DECLARE
+  new_conversation_id uuid;
+  admin_user_id uuid := (SELECT auth.uid());
+BEGIN
+  IF admin_user_id IS NULL OR NOT public.is_active_user() OR NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Active administrator access required' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_target_user_id IS NULL OR p_target_user_id = admin_user_id THEN
+    RAISE EXCEPTION 'Choose another active member';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = p_target_user_id AND p.status = 'active'
+  ) THEN
+    RAISE EXCEPTION 'Target member is not active';
+  END IF;
+
+  INSERT INTO public.conversations (type, name, description, created_by)
+  VALUES ('direct', 'Private admin conversation', '', admin_user_id)
+  RETURNING id INTO new_conversation_id;
+
+  INSERT INTO public.conversation_participants (conversation_id, user_id, role)
+  VALUES
+    (new_conversation_id, admin_user_id, 'admin'),
+    (new_conversation_id, p_target_user_id, 'member');
+
+  RETURN new_conversation_id;
+END;
+$;
+REVOKE ALL ON FUNCTION public.admin_create_direct_conversation(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_create_direct_conversation(uuid) TO authenticated;
 
 DROP POLICY IF EXISTS "Participants can read messages" ON public.messages;
 DROP POLICY IF EXISTS "Participants can send messages" ON public.messages;
