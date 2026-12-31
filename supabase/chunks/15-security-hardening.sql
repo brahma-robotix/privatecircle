@@ -116,9 +116,39 @@ GRANT EXECUTE ON FUNCTION public.is_linked_partner(uuid) TO authenticated;
 CREATE OR REPLACE VIEW public.circle_directory
 WITH (security_barrier = true)
 AS
-SELECT id, name, avatar_bg, bio, created_at
-FROM public.profiles
-WHERE status = 'active' AND public.is_active_user();
+SELECT p.id, p.name, p.avatar_bg, p.bio, p.created_at
+FROM public.profiles p
+WHERE public.is_active_user()
+  AND p.status = 'active'
+  AND (
+    p.id = (SELECT auth.uid())
+    OR (
+      NOT public.is_blocked_either_way((SELECT auth.uid()), p.id)
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM public.couple_connections cc
+          WHERE cc.status = 'connected'
+            AND cc.user1_id IS NOT NULL
+            AND cc.user2_id IS NOT NULL
+            AND cc.user1_id <> cc.user2_id
+            AND (
+              (cc.user1_id = (SELECT auth.uid()) AND cc.user2_id = p.id)
+              OR (cc.user2_id = (SELECT auth.uid()) AND cc.user1_id = p.id)
+            )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM public.trusted_contacts tc
+          WHERE tc.status = 'accepted'
+            AND (
+              (tc.requester_id = (SELECT auth.uid()) AND tc.recipient_id = p.id)
+              OR (tc.recipient_id = (SELECT auth.uid()) AND tc.requester_id = p.id)
+            )
+        )
+      )
+    )
+  );
 GRANT SELECT ON public.circle_directory TO authenticated;
 
 -- Admin-only member management view excludes location and privacy JSON entirely.
