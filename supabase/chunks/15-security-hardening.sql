@@ -47,7 +47,7 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles p
     WHERE p.id = (SELECT auth.uid())
@@ -87,12 +87,12 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles p
     WHERE p.id = (SELECT auth.uid()) AND p.status = 'active'
   );
-$;
+$$;
 REVOKE ALL ON FUNCTION public.is_active_user() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
 
@@ -103,22 +103,52 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.profiles owner_profile
     WHERE owner_profile.id = owner_user_id
       AND owner_profile.partner_id = (SELECT auth.uid())
   );
-$;
+$$;
 REVOKE ALL ON FUNCTION public.is_linked_partner(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_linked_partner(uuid) TO authenticated;
 
 CREATE OR REPLACE VIEW public.circle_directory
 WITH (security_barrier = true)
 AS
-SELECT id, name, avatar_bg, bio, created_at
-FROM public.profiles
-WHERE status = 'active' AND public.is_active_user();
+SELECT p.id, p.name, p.avatar_bg, p.bio, p.created_at
+FROM public.profiles p
+WHERE public.is_active_user()
+  AND p.status = 'active'
+  AND (
+    p.id = (SELECT auth.uid())
+    OR (
+      NOT public.is_blocked_either_way((SELECT auth.uid()), p.id)
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM public.couple_connections cc
+          WHERE cc.status = 'connected'
+            AND cc.user1_id IS NOT NULL
+            AND cc.user2_id IS NOT NULL
+            AND cc.user1_id <> cc.user2_id
+            AND (
+              (cc.user1_id = (SELECT auth.uid()) AND cc.user2_id = p.id)
+              OR (cc.user2_id = (SELECT auth.uid()) AND cc.user1_id = p.id)
+            )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM public.trusted_contacts tc
+          WHERE tc.status = 'accepted'
+            AND (
+              (tc.requester_id = (SELECT auth.uid()) AND tc.recipient_id = p.id)
+              OR (tc.recipient_id = (SELECT auth.uid()) AND tc.requester_id = p.id)
+            )
+        )
+      )
+    )
+  );
 GRANT SELECT ON public.circle_directory TO authenticated;
 
 -- Admin-only member management view excludes location and privacy JSON entirely.
@@ -213,7 +243,7 @@ RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 BEGIN
   IF (SELECT auth.uid()) IS NULL OR NOT public.is_admin() THEN
     RAISE EXCEPTION 'Administrator access required' USING ERRCODE = '42501';
@@ -251,7 +281,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   user_name text;
   invite_code text := upper(btrim(coalesce(new.raw_user_meta_data->>'invite_code', '')));
@@ -527,12 +557,8 @@ ON public.conversation_participants FOR INSERT TO authenticated
 WITH CHECK (
   public.is_active_user()
   AND (
+    -- Admins may add any active member, including to an admin-initiated direct chat.
     public.is_admin()
-    OR EXISTS (
-      SELECT 1 FROM public.conversations c
-      WHERE c.id = conversation_id
-        AND c.created_by = (SELECT auth.uid())
-    )
     OR (
       user_id = (SELECT auth.uid())
       AND EXISTS (
@@ -540,8 +566,77 @@ WITH CHECK (
         WHERE c.id = conversation_id AND c.is_circle = true AND c.type = 'group'
       )
     )
+    OR EXISTS (
+      -- Non-admin creators may add only themselves or an accepted, unblocked
+      -- trusted contact. Being able to create a conversation is not enough
+      -- to discover or message arbitrary PrivateCircle members.
+      SELECT 1
+      FROM public.conversations c
+      WHERE c.id = conversation_id
+        AND c.created_by = (SELECT auth.uid())
+        AND (
+          user_id = (SELECT auth.uid())
+          OR (
+            NOT public.is_blocked_either_way((SELECT auth.uid()), user_id)
+            AND EXISTS (
+              SELECT 1
+              FROM public.trusted_contacts tc
+              WHERE tc.status = 'accepted'
+                AND (
+                  (tc.requester_id = (SELECT auth.uid()) AND tc.recipient_id = user_id)
+                  OR (tc.recipient_id = (SELECT auth.uid()) AND tc.requester_id = user_id)
+                )
+            )
+          )
+        )
+    )
   )
 );
+
+-- Admins can initiate a private conversation with any active member.
+-- The admin becomes a participant, so RLS still limits message access to
+-- the two participants rather than granting admins access to other chats.
+CREATE OR REPLACE FUNCTION public.admin_create_direct_conversation(p_target_user_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  new_conversation_id uuid;
+  admin_user_id uuid := (SELECT auth.uid());
+  target_name text;
+BEGIN
+  IF admin_user_id IS NULL OR NOT public.is_active_user() OR NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Active administrator access required' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_target_user_id IS NULL OR p_target_user_id = admin_user_id THEN
+    RAISE EXCEPTION 'Choose another active member';
+  END IF;
+
+  SELECT p.name INTO target_name
+  FROM public.profiles p
+  WHERE p.id = p_target_user_id AND p.status = 'active';
+
+  IF target_name IS NULL THEN
+    RAISE EXCEPTION 'Target member is not active';
+  END IF;
+
+  INSERT INTO public.conversations (type, name, description, created_by)
+  VALUES ('direct', target_name, 'Private administrator conversation', admin_user_id)
+  RETURNING id INTO new_conversation_id;
+
+  INSERT INTO public.conversation_participants (conversation_id, user_id, role)
+  VALUES
+    (new_conversation_id, admin_user_id, 'admin'),
+    (new_conversation_id, p_target_user_id, 'member');
+
+  RETURN new_conversation_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.admin_create_direct_conversation(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_create_direct_conversation(uuid) TO authenticated;
 
 DROP POLICY IF EXISTS "Participants can read messages" ON public.messages;
 DROP POLICY IF EXISTS "Participants can send messages" ON public.messages;
@@ -854,13 +949,13 @@ USING (
 );
 
 -- Retire legacy attachment policies if an older schema still has message_attachments.
-DO $
+DO $$
 BEGIN
   IF to_regclass('public.message_attachments') IS NOT NULL THEN
     DROP POLICY IF EXISTS "Participants can read message attachments" ON public.message_attachments;
     DROP POLICY IF EXISTS "Message senders can insert attachments" ON public.message_attachments;
   END IF;
-END $;
+END $$;
 
 -- Memory comments/reactions had RLS enabled but no policies in the base schema.
 -- Grant only access to users who can read the associated memory, with ownership for mutations.
@@ -909,3 +1004,18 @@ WITH CHECK (
 CREATE POLICY "Users can remove own memory reactions"
 ON public.memory_reactions FOR DELETE TO authenticated
 USING (public.is_active_user() AND user_id = (SELECT auth.uid()));
+
+-- 15) Keep trigger/event-trigger helper functions out of the public RPC surface.
+-- Existing triggers continue to invoke their trigger functions; direct API
+-- execution is unnecessary for anon or authenticated clients.
+DO $$
+BEGIN
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated';
+  END IF;
+
+  IF to_regprocedure('public.set_updated_at()') IS NOT NULL THEN
+    EXECUTE 'ALTER FUNCTION public.set_updated_at() SET search_path = pg_catalog';
+    EXECUTE 'REVOKE ALL ON FUNCTION public.set_updated_at() FROM PUBLIC, anon, authenticated';
+  END IF;
+END $$;
