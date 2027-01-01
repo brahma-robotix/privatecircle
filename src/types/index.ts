@@ -211,6 +211,7 @@ export interface MemoryItem {
   locationLabel?: string;
   peopleIncluded?: string[];
   visibility?: 'private' | 'partner' | 'circle' | 'group';
+  sharedConversationId?: string;
   uploadedBy: string;
   uploaderName: string;
   date: string;

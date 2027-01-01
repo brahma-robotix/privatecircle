@@ -31,6 +31,9 @@
 --   7. Retains zero admin bypass into private chats/attachments/events,
 --      column-level + trigger-guarded `messages` updates, and preview sync
 --      on INSERT/UPDATE/DELETE of messages and INSERT/DELETE of attachments.
+--   8. Scopes `public.memories` `visibility = 'group'` strictly to members of
+--      `shared_conversation_id` (plus owner membership & unblocked check) so
+--      group memories can NEVER leak to unrelated trusted contacts.
 -- ==============================================================================
 
 -- 1) Ensure RLS is enabled on all affected tables
@@ -41,11 +44,16 @@ ALTER TABLE public.attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.message_reactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.trusted_contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_blocks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;
 
--- 2) Additive schema updates on public.conversations
+-- 2) Additive schema updates on public.conversations & public.memories
 ALTER TABLE public.conversations
   ADD COLUMN IF NOT EXISTS is_circle boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS direct_pair_key text;
+
+ALTER TABLE public.memories
+  ADD COLUMN IF NOT EXISTS shared_conversation_id uuid
+  REFERENCES public.conversations(id) ON DELETE SET NULL;
 
 -- Backfill canonical pair key for any pre-existing 2-person direct conversations
 WITH direct_pairs AS (
@@ -480,6 +488,78 @@ USING (
   )
 );
 
+-- public.memories: scope `group` visibility strictly to members of `shared_conversation_id`
+-- (unrelated trusted contacts NOT in that group can NEVER view it).
+DROP POLICY IF EXISTS "Active users can view authorized memories" ON public.memories;
+DROP POLICY IF EXISTS "Users can create own memories" ON public.memories;
+DROP POLICY IF EXISTS "Uploaders can update own memories" ON public.memories;
+
+CREATE POLICY "Active users can view authorized memories"
+ON public.memories FOR SELECT TO authenticated
+USING (
+  public.is_active_user()
+  AND (
+    uploaded_by = (SELECT auth.uid())
+    OR (visibility = 'partner' AND public.is_couple_partner(uploaded_by))
+    OR (visibility = 'circle' AND public.is_connected_peer(uploaded_by))
+    OR (
+      visibility = 'group'
+      AND shared_conversation_id IS NOT NULL
+      AND public.is_conversation_participant(shared_conversation_id)
+      AND EXISTS (
+        SELECT 1
+        FROM public.conversation_participants owner_cp
+        WHERE owner_cp.conversation_id = memories.shared_conversation_id
+          AND owner_cp.user_id = memories.uploaded_by
+      )
+      AND NOT public.is_blocked_either_way((SELECT auth.uid()), uploaded_by)
+    )
+  )
+);
+
+CREATE POLICY "Users can create own memories"
+ON public.memories FOR INSERT TO authenticated
+WITH CHECK (
+  public.is_active_user()
+  AND uploaded_by = (SELECT auth.uid())
+  AND (
+    (visibility IN ('private', 'partner', 'circle') AND shared_conversation_id IS NULL)
+    OR (
+      visibility = 'group'
+      AND shared_conversation_id IS NOT NULL
+      AND public.is_conversation_participant(shared_conversation_id)
+      AND EXISTS (
+        SELECT 1
+        FROM public.conversations c
+        WHERE c.id = shared_conversation_id
+          AND c.type = 'group'
+      )
+    )
+  )
+);
+
+CREATE POLICY "Uploaders can update own memories"
+ON public.memories FOR UPDATE TO authenticated
+USING (public.is_active_user() AND uploaded_by = (SELECT auth.uid()))
+WITH CHECK (
+  public.is_active_user()
+  AND uploaded_by = (SELECT auth.uid())
+  AND (
+    (visibility IN ('private', 'partner', 'circle') AND shared_conversation_id IS NULL)
+    OR (
+      visibility = 'group'
+      AND shared_conversation_id IS NOT NULL
+      AND public.is_conversation_participant(shared_conversation_id)
+      AND EXISTS (
+        SELECT 1
+        FROM public.conversations c
+        WHERE c.id = shared_conversation_id
+          AND c.type = 'group'
+      )
+    )
+  )
+);
+
 -- 6) Fix CRITICAL storage.objects `attachments` bucket policies (no blanket SELECT, no admin bypass)
 DROP POLICY IF EXISTS "Authenticated users can view attachments" ON storage.objects;
 DROP POLICY IF EXISTS "Authorized users can view attachments" ON storage.objects;
@@ -513,7 +593,19 @@ USING (
         AND (
           mem.uploaded_by = (SELECT auth.uid())
           OR (mem.visibility = 'partner' AND public.is_couple_partner(mem.uploaded_by))
-          OR (mem.visibility IN ('circle', 'group') AND public.is_connected_peer(mem.uploaded_by))
+          OR (mem.visibility = 'circle' AND public.is_connected_peer(mem.uploaded_by))
+          OR (
+            mem.visibility = 'group'
+            AND mem.shared_conversation_id IS NOT NULL
+            AND public.is_conversation_participant(mem.shared_conversation_id)
+            AND EXISTS (
+              SELECT 1
+              FROM public.conversation_participants owner_cp
+              WHERE owner_cp.conversation_id = mem.shared_conversation_id
+                AND owner_cp.user_id = mem.uploaded_by
+            )
+            AND NOT public.is_blocked_either_way((SELECT auth.uid()), mem.uploaded_by)
+          )
         )
     )
   )

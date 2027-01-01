@@ -6,7 +6,6 @@ import { MediaStorageService } from '../services/mediaStorageService';
 import { ChatService, DirectConversationResult } from '../services/chatService';
 import { getSupabaseClient } from '../services/supabaseClient';
 import { useAuth } from './AuthContext';
-import { useCircleHub } from './CircleHubContext';
 import { ProviderBootstrapProps, formatCurrentTime } from './contextConfig';
 
 export interface ChatContextValue {
@@ -74,7 +73,6 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
   saved,
 }) => {
   const { currentUser, users, adminUsers, authMode } = useAuth();
-  const { addMemory } = useCircleHub();
 
   const [conversations, setConversations] = useState<Conversation[]>(
     useSupabaseState ? [] : saved?.conversations || INITIAL_CONVERSATIONS
@@ -523,34 +521,6 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
       [conversationId]: [...(prev[conversationId] || []), newMessage],
     }));
 
-    const archiveAttachmentsToMemories = (savedAtts?: Attachment[]) => {
-      const source = savedAtts || attachments;
-      if (!source || source.length === 0) return;
-      const targetConv = conversations.find((c) => c.id === conversationId);
-      const isPartnerConv =
-        conversationId === 'conv-alex-maya' || targetConv?.type === 'direct';
-      source.forEach((att) => {
-        if (att.type === 'image' || att.type === 'video') {
-          addMemory({
-            type: att.type,
-            url: att.url,
-            caption: text.trim() || att.name,
-            uploadedBy: currentUser.id,
-            uploaderName: currentUser.name,
-            album: isPartnerConv ? 'Paris Moments' : 'All',
-            visibility: isPartnerConv ? 'partner' : 'circle',
-            durationSeconds: att.durationSeconds,
-            filePath: (att as Attachment & { filePath?: string }).filePath,
-          });
-        }
-      });
-    };
-
-    // Only archive immediately in mock mode; in Supabase mode wait until DB insert succeeds!
-    if (authMode !== 'supabase') {
-      archiveAttachmentsToMemories();
-    }
-
     setReplyingToMessage(null);
 
     const previewText =
@@ -606,7 +576,6 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
               [conversationId]: currentList.map((m) => (m.id === newMessage.id ? message : m)),
             };
           });
-          archiveAttachmentsToMemories(message.attachments);
         }
       });
     }

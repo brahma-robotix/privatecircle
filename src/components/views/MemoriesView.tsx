@@ -8,6 +8,7 @@ type ViewMode = 'timeline' | 'grid';
 export const MemoriesView: React.FC = () => {
   const {
     memories,
+    conversations,
     addMemory,
     deleteMemory,
     toggleMemoryReaction,
@@ -21,17 +22,18 @@ export const MemoriesView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMemory, setSelectedMemory] = useState<MemoryItem | null>(null);
 
-  // Upload Modal State
+  // Upload Modal State (privacy-first defaults: Private (Only Me), album All, no pre-tags)
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [formTitle, setFormTitle] = useState('');
   const [formCaption, setFormCaption] = useState('');
   const [formMediaType, setFormMediaType] = useState<'image' | 'video'>('image');
   const [formUrl, setFormUrl] = useState('');
-  const [formAlbum, setFormAlbum] = useState<MemoryItem['album']>('Paris Moments');
+  const [formAlbum, setFormAlbum] = useState<MemoryItem['album']>('All');
   const [formLocation, setFormLocation] = useState('');
   const [formDuration, setFormDuration] = useState<number>(15);
-  const [formVisibility, setFormVisibility] = useState<MemoryItem['visibility']>('partner');
-  const [formTaggedPeople, setFormTaggedPeople] = useState<string[]>(['Alex', 'Maya']);
+  const [formVisibility, setFormVisibility] = useState<MemoryItem['visibility']>('private');
+  const [formGroupId, setFormGroupId] = useState<string>('');
+  const [formTaggedPeople, setFormTaggedPeople] = useState<string[]>([]);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -85,16 +87,20 @@ export const MemoriesView: React.FC = () => {
     ? memories.find((m) => m.id === selectedMemory.id) || selectedMemory
     : null;
 
+  const groupConversations = (conversations || []).filter((c) => c.type === 'group');
+  const taggableMembers = users.filter((u) => u.status === 'active');
+
   const handleOpenUploadModal = () => {
     setFormTitle('');
     setFormCaption('');
     setFormMediaType('image');
     setFormUrl('');
-    setFormAlbum('Paris Moments');
-    setFormLocation('Montmartre, Paris');
+    setFormAlbum('All');
+    setFormLocation('');
     setFormDuration(15);
-    setFormVisibility('partner');
-    setFormTaggedPeople(['Alex', 'Maya']);
+    setFormVisibility('private');
+    setFormGroupId('');
+    setFormTaggedPeople([]);
     setUploadProgress(null);
     setUploadError(null);
     setShowUploadModal(true);
@@ -116,6 +122,11 @@ export const MemoriesView: React.FC = () => {
     // Video duration limit enforcement: Videos must be under 60 seconds
     if (formMediaType === 'video' && formDuration > 60) {
       setUploadError('Videos in PrivateCircle must be 60 seconds or shorter.');
+      return;
+    }
+
+    if (formVisibility === 'group' && !formGroupId) {
+      setUploadError('Please select a specific group conversation before sharing with a group.');
       return;
     }
 
@@ -142,7 +153,8 @@ export const MemoriesView: React.FC = () => {
         caption: formCaption.trim() || formTitle.trim() || 'Shared moments',
         locationLabel: formLocation.trim() || undefined,
         peopleIncluded: formTaggedPeople.length > 0 ? formTaggedPeople : undefined,
-        visibility: formVisibility,
+        visibility: formVisibility || 'private',
+        sharedConversationId: formVisibility === 'group' ? formGroupId : undefined,
         uploadedBy: currentUser.id,
         uploaderName: currentUser.name,
         album: formAlbum,
@@ -305,8 +317,9 @@ export const MemoriesView: React.FC = () => {
                             <span className="timeline-album-tag">{item.album}</span>
                             <span className="timeline-visibility-tag">
                               {item.visibility === 'partner' && '❤️ Partner Only'}
-                              {item.visibility === 'circle' && '👥 Circle'}
-                              {item.visibility === 'private' && '🔒 Private'}
+                              {item.visibility === 'circle' && '👥 Trusted Contacts'}
+                              {item.visibility === 'group' && '👪 Group'}
+                              {(!item.visibility || item.visibility === 'private') && '🔒 Private'}
                             </span>
                           </div>
                         </div>
@@ -654,8 +667,8 @@ export const MemoriesView: React.FC = () => {
                     onChange={(e) => setFormAlbum(e.target.value as any)}
                     className="input-field"
                   >
-                    <option value="Paris Moments">Paris Moments</option>
-                    <option value="Trips & Dates">Trips & Dates</option>
+                    <option value="All">All</option>
+                    <option value="Trips & Dates">Trips &amp; Dates</option>
                     <option value="Favorites">Favorites</option>
                   </select>
                 </div>
@@ -706,26 +719,52 @@ export const MemoriesView: React.FC = () => {
                   <select
                     id="mem-visibility"
                     value={formVisibility}
-                    onChange={(e) => setFormVisibility(e.target.value as any)}
+                    onChange={(e) => {
+                      const next = e.target.value as MemoryItem['visibility'];
+                      setFormVisibility(next);
+                      if (next !== 'group') setFormGroupId('');
+                      setUploadError(null);
+                    }}
                     className="input-field"
                   >
-                    <option value="partner">❤️ Partner Only</option>
-                    <option value="circle">👥 Whole Circle (Trusted Friends)</option>
                     <option value="private">🔒 Private (Only Me)</option>
+                    <option value="partner">❤️ Partner Only</option>
+                    <option value="circle">👥 Trusted Contacts (All Accepted)</option>
+                    <option value="group">👪 Specific Group Conversation</option>
                   </select>
                 </div>
 
+                {formVisibility === 'group' && (
+                  <div className="form-group flex-1">
+                    <label htmlFor="mem-group">Target Group *</label>
+                    <select
+                      id="mem-group"
+                      value={formGroupId}
+                      onChange={(e) => setFormGroupId(e.target.value)}
+                      className="input-field"
+                      required
+                    >
+                      <option value="">Choose a group...</option>
+                      {groupConversations.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="form-group flex-1">
-                  <label>Tagged Friends</label>
+                  <label>Tagged Contacts</label>
                   <div className="tags-checkboxes">
-                    {['Alex', 'Maya', 'Sam', 'Jordan'].map((person) => (
-                      <label key={person} className="tag-checkbox-item">
+                    {taggableMembers.map((person) => (
+                      <label key={person.id} className="tag-checkbox-item">
                         <input
                           type="checkbox"
-                          checked={formTaggedPeople.includes(person)}
-                          onChange={() => handleTagToggle(person)}
+                          checked={formTaggedPeople.includes(person.name)}
+                          onChange={() => handleTagToggle(person.name)}
                         />
-                        <span>{person}</span>
+                        <span>{person.name}</span>
                       </label>
                     ))}
                   </div>

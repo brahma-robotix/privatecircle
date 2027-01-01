@@ -3,6 +3,7 @@ import { Attachment, Message, User } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { MediaStorageService, ATTACHMENT_SIGNED_URL_TTL_SECONDS } from '../../services/mediaStorageService';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { SaveToMemoriesModal } from './SaveToMemoriesModal';
 import { Avatar } from '../common/Avatar';
 
 const RENEW_BEFORE_EXPIRY_MS = 30_000;
@@ -129,6 +130,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const [showPicker, setShowPicker] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(message.text);
+  const [savingAttachment, setSavingAttachment] = useState<Attachment | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const senderColor = sender ? sender.avatarBg : '#6b7280';
   const senderDisplayName = sender ? sender.name : 'Unknown User';
@@ -184,8 +187,24 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               {message.attachments.map((att) => (
                 <div key={att.id} className="bubble-attachment-item">
                   <AttachmentMedia att={att} isMine={isMine} />
+                  {isMine && (att.type === 'image' || att.type === 'video') && (
+                    <button
+                      type="button"
+                      className="btn-link btn-sm"
+                      onClick={() => setSavingAttachment(att)}
+                      aria-label={`Save ${att.name} to Memories`}
+                      style={{ marginTop: '4px', display: 'inline-block' }}
+                    >
+                      Save to Memories
+                    </button>
+                  )}
                 </div>
               ))}
+              {savedNotice && (
+                <span className="save-success-msg" role="status" style={{ fontSize: '0.75rem' }}>
+                  {savedNotice}
+                </span>
+              )}
             </div>
           )}
 
@@ -329,6 +348,18 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           </div>
         )}
       </div>
+
+      {savingAttachment && (
+        <SaveToMemoriesModal
+          attachment={savingAttachment}
+          defaultCaption={message.text}
+          onClose={() => setSavingAttachment(null)}
+          onSaved={(vis) => {
+            setSavedNotice(`Saved to Memories (${vis === 'private' ? 'Private' : vis}).`);
+            window.setTimeout(() => setSavedNotice(null), 3500);
+          }}
+        />
+      )}
     </div>
   );
 };

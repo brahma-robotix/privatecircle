@@ -205,20 +205,33 @@ export const CircleHubProvider: React.FC<ProviderBootstrapProps> = ({
   };
 
   const addMemory = (item: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string }) => {
+    const safeItem: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string } = {
+      ...item,
+      visibility: item.visibility || 'private',
+      album: item.album || 'All',
+      sharedConversationId: item.visibility === 'group' ? item.sharedConversationId : undefined,
+    };
     const tempId = `mem-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`;
     const newMem: MemoryItem = {
-      ...item,
+      ...safeItem,
       id: tempId,
       date: 'Just now',
     };
     setMemories((prev) => [newMem, ...prev]);
 
     if (authMode === 'supabase' && currentUser) {
-      CircleDataService.createMemory(currentUser.id, currentUser.name, item).then(({ memory }) => {
-        if (memory) {
-          setMemories((prev) => prev.map((m) => (m.id === tempId ? memory : m)));
+      CircleDataService.createMemory(currentUser.id, currentUser.name, safeItem).then(
+        ({ memory, error }) => {
+          if (error) {
+            setMemories((prev) => prev.filter((m) => m.id !== tempId));
+            console.warn('[CircleHubContext] Failed to save memory:', error);
+            return;
+          }
+          if (memory) {
+            setMemories((prev) => prev.map((m) => (m.id === tempId ? memory : m)));
+          }
         }
-      });
+      );
     }
   };
 

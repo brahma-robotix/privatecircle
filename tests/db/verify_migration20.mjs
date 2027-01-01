@@ -26,12 +26,26 @@ function assertTest(name, cond, detail = '') {
   if (!cond) console.error(`FAIL: ${name} — ${detail}`);
 }
 
-async function expectError(fn) {
+async function expectError(fn, expectedCode = '42501') {
   try {
     await fn();
-    return { ok: false, error: null };
+    return {
+      ok: false,
+      code: null,
+      error: null,
+      detail: `expected SQLSTATE ${expectedCode}, but query succeeded`,
+    };
   } catch (err) {
-    return { ok: true, error: err };
+    const actualCode = err?.code || null;
+    const ok = actualCode === expectedCode;
+    return {
+      ok,
+      code: actualCode,
+      error: err,
+      detail: ok
+        ? `SQLSTATE ${actualCode}`
+        : `expected SQLSTATE ${expectedCode}, got ${actualCode || 'none'} (${err?.message || err})`,
+    };
   }
 }
 
@@ -219,9 +233,9 @@ async function run() {
     CREATE TABLE public.memories (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       uploaded_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-      type text NOT NULL,
+      type text NOT NULL CHECK (type IN ('image','video')),
       url text NOT NULL,
-      visibility text NOT NULL DEFAULT 'private',
+      visibility text NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','partner','circle','group')),
       created_at timestamptz NOT NULL DEFAULT now()
     );
     ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;
@@ -393,15 +407,15 @@ async function run() {
     JSON.stringify(pubTables)
   );
 
-  // 1) Anon and private-helper lockdown
-  const rAnon = await expectError(() => execAs('anon', null, () => db.query('SELECT public.start_admin_conversation()')));
-  assertTest('anon_blocked_start_admin', rAnon.ok, rAnon.error?.code);
-  const rAnonDir = await expectError(() => execAs('anon', null, () => db.query('SELECT * FROM public.circle_directory')));
-  assertTest('anon_blocked_circle_directory', rAnonDir.ok, rAnonDir.error?.code);
-  const rPrivAuth = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`SELECT private.create_or_get_direct_conversation('${IDS.memberA}','${IDS.memberB}')`)));
-  assertTest('authenticated_blocked_private_helper', rPrivAuth.ok, rPrivAuth.error?.code);
-  const rPrivSvc = await expectError(() => execAs('service_role', null, () => db.query(`SELECT private.create_or_get_direct_conversation('${IDS.memberA}','${IDS.memberB}')`)));
-  assertTest('service_role_blocked_private_helper', rPrivSvc.ok, rPrivSvc.error?.code);
+  // 1) Anon and private-helper lockdown (strict SQLSTATE 42501 verification)
+  const rAnon = await expectError(() => execAs('anon', null, () => db.query('SELECT public.start_admin_conversation()')), '42501');
+  assertTest('anon_blocked_start_admin', rAnon.ok, rAnon.detail);
+  const rAnonDir = await expectError(() => execAs('anon', null, () => db.query('SELECT * FROM public.circle_directory')), '42501');
+  assertTest('anon_blocked_circle_directory', rAnonDir.ok, rAnonDir.detail);
+  const rPrivAuth = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`SELECT private.create_or_get_direct_conversation('${IDS.memberA}','${IDS.memberB}')`)), '42501');
+  assertTest('authenticated_blocked_private_helper', rPrivAuth.ok, rPrivAuth.detail);
+  const rPrivSvc = await expectError(() => execAs('service_role', null, () => db.query(`SELECT private.create_or_get_direct_conversation('${IDS.memberA}','${IDS.memberB}')`)), '42501');
+  assertTest('service_role_blocked_private_helper', rPrivSvc.ok, rPrivSvc.detail);
 
   // 2) Trusted-contact identity privacy (outgoing pending HIDDEN from requester!)
   const msgReal = await execAs('authenticated', IDS.memberA, async () => (await db.query(`SELECT public.request_trusted_contact_by_email('b@example.test') AS m`)).rows[0].m);
@@ -412,11 +426,11 @@ async function run() {
   const aOutgoingTable = await execAs('authenticated', IDS.memberA, async () => (await db.query(`SELECT * FROM public.trusted_contacts`)).rows);
   assertTest('outgoing_pending_hidden_in_rpc_and_table', aOutgoingRpc.length === 0 && aOutgoingTable.length === 0, JSON.stringify({ rpc: aOutgoingRpc.length, tbl: aOutgoingTable.length }));
 
-  const rDirectInsertTc = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.trusted_contacts (requester_id, recipient_id, status) VALUES ('${IDS.memberA}','${IDS.memberC}','pending')`)));
-  assertTest('direct_trusted_contact_insert_revoked', rDirectInsertTc.ok, rDirectInsertTc.error?.code);
+  const rDirectInsertTc = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.trusted_contacts (requester_id, recipient_id, status) VALUES ('${IDS.memberA}','${IDS.memberC}','pending')`)), '42501');
+  assertTest('direct_trusted_contact_insert_revoked', rDirectInsertTc.ok, rDirectInsertTc.detail);
 
-  const rAPending = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`SELECT public.start_direct_conversation('${IDS.memberB}')`)));
-  assertTest('pending_trusted_contact_cannot_chat', rAPending.ok, rAPending.error?.code);
+  const rAPending = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`SELECT public.start_direct_conversation('${IDS.memberB}')`)), '42501');
+  assertTest('pending_trusted_contact_cannot_chat', rAPending.ok, rAPending.detail);
 
   // Recipient B sees incoming request; rejects -> A still cannot see rejected row!
   const bIncoming = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT * FROM public.list_my_trusted_contacts()`)).rows);
@@ -467,22 +481,32 @@ async function run() {
   await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [memPath, IDS.memberA, IDS.memberA]));
   await execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [bFilePath, IDS.memberB, IDS.memberB]));
 
-  // Cross-user and nonexistent file references rejected on BOTH attachments AND memories!
-  const rAttCross = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,$3,'image')`, [msg1, IDS.memberA, bFilePath])));
-  const rAttMissing = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,'${IDS.memberA}/missing.jpg','image')`, [msg1, IDS.memberA])));
-  const rMemCross = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image',$2,'private')`, [IDS.memberA, bFilePath])));
-  const rMemRawUrl = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image','https://proj.supabase.co/storage/v1/object/authenticated/attachments/${bFilePath}','private')`, [IDS.memberA])));
-  assertTest('storage_ownership_blocks_cross_user_missing_and_raw_storage_url', rAttCross.ok && rAttMissing.ok && rMemCross.ok && rMemRawUrl.ok, JSON.stringify({ attCross: rAttCross.ok, attMiss: rAttMissing.ok, memCross: rMemCross.ok, memRaw: rMemRawUrl.ok }));
+  // Cross-user and nonexistent file references rejected on BOTH attachments AND memories (strict SQLSTATE 42501)!
+  const rAttCross = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,$3,'image')`, [msg1, IDS.memberA, bFilePath])), '42501');
+  const rAttMissing = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,'${IDS.memberA}/missing.jpg','image')`, [msg1, IDS.memberA])), '42501');
+  const rMemCross = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image',$2,'private')`, [IDS.memberA, bFilePath])), '42501');
+  const rMemRawUrl = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image','https://proj.supabase.co/storage/v1/object/authenticated/attachments/${bFilePath}','private')`, [IDS.memberA])), '42501');
+  assertTest(
+    'storage_ownership_blocks_cross_user_missing_and_raw_storage_url',
+    rAttCross.ok && rAttMissing.ok && rMemCross.ok && rMemRawUrl.ok,
+    JSON.stringify({ attCross: rAttCross.detail, attMiss: rAttMissing.detail, memCross: rMemCross.detail, memRaw: rMemRawUrl.detail })
+  );
 
-  // Valid upload & link succeeds
+  // Valid upload & link succeeds AND does NOT automatically create a memory row
   const msgAtt = await execAs('authenticated', IDS.memberA, async () => (await db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'') RETURNING id`, [convAB1, IDS.memberA])).rows[0].id);
   await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,$3,'image')`, [msgAtt, IDS.memberA, attPath]));
   const pAtt = (await db.query(`SELECT last_message FROM public.conversations WHERE id = $1`, [convAB1])).rows[0].last_message;
   assertTest('preview_attachment_only', pAtt === '[Attached image]', pAtt);
+  const memCountAfterChatAtt = Number((await db.query(`SELECT count(*) AS c FROM public.memories`)).rows[0].c);
+  assertTest('sending_chat_attachment_creates_no_memory', memCountAfterChatAtt === 0, `count=${memCountAfterChatAtt}`);
+
+  // Recipient B cannot save A's chat attachment path into B's own memories
+  const rBStealAttMem = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image',$2,'private')`, [IDS.memberB, attPath])), '42501');
+  assertTest('recipient_cannot_save_senders_attachment_as_memory', rBStealAttMem.ok, rBStealAttMem.detail);
 
   // Also test message immutability & preview edit/delete
-  const rModSender = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`UPDATE public.messages SET sender_id = $1 WHERE id = $2`, [IDS.memberB, msg1])));
-  assertTest('cannot_modify_message_sender_id', rModSender.ok, rModSender.error?.code);
+  const rModSender = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`UPDATE public.messages SET sender_id = $1 WHERE id = $2`, [IDS.memberB, msg1])), '42501');
+  assertTest('cannot_modify_message_sender_id', rModSender.ok, rModSender.detail);
 
   const msg2 = await execAs('authenticated', IDS.memberB, async () => (await db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'Reply') RETURNING id`, [convAB1, IDS.memberB])).rows[0].id);
   await execAs('authenticated', IDS.memberB, () => db.query(`UPDATE public.messages SET text = 'Edited reply', is_edited = true, updated_at = now() WHERE id = $1`, [msg2]));
@@ -490,9 +514,64 @@ async function run() {
   await execAs('authenticated', IDS.memberB, () => db.query(`DELETE FROM public.messages WHERE id = $1`, [msg2]));
   assertTest('preview_reverts_on_delete', (await db.query(`SELECT last_message FROM public.conversations WHERE id = $1`, [convAB1])).rows[0].last_message === '[Attached image]');
 
-  // Valid memory & private calendar event
-  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image',$2,'private')`, [IDS.memberA, memPath]));
+  // Valid private memory & private calendar event
+  const privateMemId = await execAs('authenticated', IDS.memberA, async () => (await db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image',$2,'private') RETURNING id`, [IDS.memberA, memPath])).rows[0].id);
   await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.calendar_events (owner_id, title, visibility) VALUES ($1,'Private Event','private')`, [IDS.memberA]));
+
+  // Verify private memory + storage object are strictly private to A (invisible to trusted friends B/D, unrelated C, and Admin)
+  const privMemB = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [privateMemId])).rows);
+  const privStorB = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [memPath])).rows);
+  const privMemD = await execAs('authenticated', IDS.memberD, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [privateMemId])).rows);
+  const privMemC = await execAs('authenticated', IDS.memberC, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [privateMemId])).rows);
+  const privMemAdmin = await execAs('authenticated', IDS.admin, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [privateMemId])).rows);
+  assertTest(
+    'private_memory_invisible_to_friends_unrelated_and_admin',
+    privMemB.length === 0 && privStorB.length === 0 && privMemD.length === 0 && privMemC.length === 0 && privMemAdmin.length === 0,
+    JSON.stringify({ b: privMemB.length, bStor: privStorB.length, d: privMemD.length, c: privMemC.length, admin: privMemAdmin.length })
+  );
+
+  // Group-scoped memories: create Group AB containing ONLY A and B (D is accepted trusted contact of A, NOT in Group AB)
+  const groupMemPath = `${IDS.memberA}/group_ab_memory.jpg`;
+  const dMemPath = `${IDS.memberD}/d_group_attempt.jpg`;
+  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [groupMemPath, IDS.memberA, IDS.memberA]));
+  await execAs('authenticated', IDS.memberD, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [dMemPath, IDS.memberD, IDS.memberD]));
+  const groupAB = (await db.query(`INSERT INTO public.conversations (type, name, created_by) VALUES ('group','Group AB',$1) RETURNING id`, [IDS.memberA])).rows[0].id;
+  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.conversation_participants (conversation_id, user_id, role) VALUES ($1,$2,'admin'),($1,$3,'member')`, [groupAB, IDS.memberA, IDS.memberB]));
+
+  // Invalid group/non-group shared_conversation_id combinations MUST fail with exact SQLSTATE 42501
+  const rGrpNull = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'group',NULL)`, [IDS.memberA, groupMemPath])), '42501');
+  const rGrpDirect = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'group',$3)`, [IDS.memberA, groupMemPath, convAB1])), '42501');
+  const rGrpOutsider = await expectError(() => execAs('authenticated', IDS.memberD, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'group',$3)`, [IDS.memberD, dMemPath, groupAB])), '42501');
+  const rPrivWithGrp = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'private',$3)`, [IDS.memberA, groupMemPath, groupAB])), '42501');
+  const rPartnerWithGrp = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'partner',$3)`, [IDS.memberA, groupMemPath, groupAB])), '42501');
+  const rCircleWithGrp = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'circle',$3)`, [IDS.memberA, groupMemPath, groupAB])), '42501');
+  const rUpdDirectGrp = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`UPDATE public.memories SET visibility = 'group', shared_conversation_id = $1 WHERE id = $2`, [convAB1, privateMemId])), '42501');
+  const rUpdNullGrp = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`UPDATE public.memories SET visibility = 'group', shared_conversation_id = NULL WHERE id = $1`, [privateMemId])), '42501');
+  const rUpdMemOwner = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`UPDATE public.memories SET uploaded_by = $1 WHERE id = $2`, [IDS.memberB, privateMemId])), '42501');
+  assertTest(
+    'invalid_memory_group_scoping_and_owner_change_rejected_42501',
+    rGrpNull.ok && rGrpDirect.ok && rGrpOutsider.ok && rPrivWithGrp.ok && rPartnerWithGrp.ok && rCircleWithGrp.ok && rUpdDirectGrp.ok && rUpdNullGrp.ok && rUpdMemOwner.ok,
+    JSON.stringify({
+      grpNull: rGrpNull.detail, grpDirect: rGrpDirect.detail, grpOut: rGrpOutsider.detail,
+      privGrp: rPrivWithGrp.detail, partnerGrp: rPartnerWithGrp.detail, circleGrp: rCircleWithGrp.detail,
+      updDirect: rUpdDirectGrp.detail, updNull: rUpdNullGrp.detail, updOwner: rUpdMemOwner.detail,
+    })
+  );
+
+  // Valid group-scoped memory: B (in Group AB) sees it + storage file; trusted contact D (NOT in Group AB), C, and Admin see 0 rows!
+  const groupMemId = await execAs('authenticated', IDS.memberA, async () => (await db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility, shared_conversation_id) VALUES ($1,'image',$2,'group',$3) RETURNING id`, [IDS.memberA, groupMemPath, groupAB])).rows[0].id);
+  const gMemB = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [groupMemId])).rows);
+  const gStorB = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [groupMemPath])).rows);
+  const gMemD = await execAs('authenticated', IDS.memberD, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [groupMemId])).rows);
+  const gStorD = await execAs('authenticated', IDS.memberD, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [groupMemPath])).rows);
+  const gMemC = await execAs('authenticated', IDS.memberC, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [groupMemId])).rows);
+  const gMemAdmin = await execAs('authenticated', IDS.admin, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [groupMemId])).rows);
+  const gStorAdmin = await execAs('authenticated', IDS.admin, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [groupMemPath])).rows);
+  assertTest(
+    'group_memory_visible_only_to_group_members_not_unrelated_trusted_contacts',
+    gMemB.length === 1 && gStorB.length === 1 && gMemD.length === 0 && gStorD.length === 0 && gMemC.length === 0 && gMemAdmin.length === 0 && gStorAdmin.length === 0,
+    JSON.stringify({ b: gMemB.length, bStor: gStorB.length, d: gMemD.length, dStor: gStorD.length, c: gMemC.length, admin: gMemAdmin.length, adminStor: gStorAdmin.length })
+  );
 
   // 5) Member C & Non-Participant Admin isolation
   const cMsgs = await execAs('authenticated', IDS.memberC, async () => (await db.query(`SELECT * FROM public.messages`)).rows);
@@ -500,30 +579,36 @@ async function run() {
   const cEvents = await execAs('authenticated', IDS.memberC, async () => (await db.query(`SELECT * FROM public.calendar_events`)).rows);
   assertTest('member_c_isolated', cMsgs.length === 0 && cStor.length === 0 && cEvents.length === 0);
 
-  const rAdminJoin = await expectError(() => execAs('authenticated', IDS.admin, () => db.query(`INSERT INTO public.conversation_participants (conversation_id, user_id) VALUES ($1,$2)`, [convAB1, IDS.admin])));
+  const rAdminJoin = await expectError(() => execAs('authenticated', IDS.admin, () => db.query(`INSERT INTO public.conversation_participants (conversation_id, user_id) VALUES ($1,$2)`, [convAB1, IDS.admin])), '42501');
   const adminABMsgs = await execAs('authenticated', IDS.admin, async () => (await db.query(`SELECT * FROM public.messages WHERE conversation_id = $1`, [convAB1])).rows);
   const adminABStor = await execAs('authenticated', IDS.admin, async () => (await db.query(`SELECT name FROM storage.objects WHERE name IN ($1,$2)`, [attPath, memPath])).rows);
   const adminAEvents = await execAs('authenticated', IDS.admin, async () => (await db.query(`SELECT * FROM public.calendar_events WHERE owner_id = $1`, [IDS.memberA])).rows);
-  assertTest('non_participant_admin_isolated', rAdminJoin.ok && adminABMsgs.length === 0 && adminABStor.length === 0 && adminAEvents.length === 0);
+  assertTest('non_participant_admin_isolated', rAdminJoin.ok && adminABMsgs.length === 0 && adminABStor.length === 0 && adminAEvents.length === 0, rAdminJoin.detail);
 
-  // Member A -> Admin & Admin -> B work cleanly
+  // Member A -> Admin chat with attachment works cleanly AND creates 0 automatic memories
   const convAAdmin = await execAs('authenticated', IDS.memberA, async () => (await db.query(`SELECT public.start_admin_conversation() AS id`)).rows[0].id);
   await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'Hi Admin')`, [convAAdmin, IDS.memberA]));
+  const adminAttPath = `${IDS.memberA}/admin_chat_doc.jpg`;
+  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [adminAttPath, IDS.memberA, IDS.memberA]));
+  const memCountBeforeAdminAtt = Number((await db.query(`SELECT count(*) AS c FROM public.memories`)).rows[0].c);
+  const msgAdminAtt = await execAs('authenticated', IDS.memberA, async () => (await db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'') RETURNING id`, [convAAdmin, IDS.memberA])).rows[0].id);
+  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,$3,'image')`, [msgAdminAtt, IDS.memberA, adminAttPath]));
+  const memCountAfterAdminAtt = Number((await db.query(`SELECT count(*) AS c FROM public.memories`)).rows[0].c);
   await execAs('authenticated', IDS.admin, () => db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'Hi A')`, [convAAdmin, IDS.admin]));
   const aPeers = await execAs('authenticated', IDS.memberA, async () => (await db.query(`SELECT * FROM public.list_my_conversation_peers() WHERE conversation_id = $1`, [convAAdmin])).rows);
-  assertTest('member_a_admin_chat_works_without_email', aPeers.length === 1 && aPeers[0].role === 'admin' && !('email' in aPeers[0]));
+  assertTest('member_a_admin_chat_works_without_email_or_auto_memory', aPeers.length === 1 && aPeers[0].role === 'admin' && !('email' in aPeers[0]) && memCountAfterAdminAtt === memCountBeforeAdminAtt);
 
   // 6) REMOVING trusted contact stops continued friend-to-friend messaging UNLESS couple connection remains!
   await execAs('authenticated', IDS.memberA, () => db.query(`DELETE FROM public.trusted_contacts WHERE id = $1`, [bIncoming[0].id]));
-  const rSendAfterRemove = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'After removal')`, [convAB1, IDS.memberB])));
+  const rSendAfterRemove = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'After removal')`, [convAB1, IDS.memberB])), '42501');
   const editResAfterRemove = await execAs('authenticated', IDS.memberA, () => db.query(`UPDATE public.messages SET text = 'Edit after removal', is_edited = true WHERE id = $1 RETURNING id`, [msg1]));
   const msg1AfterAttempt = (await db.query(`SELECT text FROM public.messages WHERE id = $1`, [msg1])).rows[0].text;
-  const rAttAfterRemove = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,$3,'image')`, [msg1, IDS.memberA, attPath])));
-  const rReactAfterRemove = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.message_reactions (message_id, user_id, emoji) VALUES ($1,$2,'❤️')`, [msg1, IDS.memberB])));
+  const rAttAfterRemove = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.attachments (message_id, uploaded_by, file_path, file_type) VALUES ($1,$2,$3,'image')`, [msg1, IDS.memberA, attPath])), '42501');
+  const rReactAfterRemove = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.message_reactions (message_id, user_id, emoji) VALUES ($1,$2,'❤️')`, [msg1, IDS.memberB])), '42501');
   assertTest(
     'removed_trusted_contact_cannot_send_edit_attach_or_react',
     rSendAfterRemove.ok && editResAfterRemove.rows.length === 0 && msg1AfterAttempt === 'Hello B!' && rAttAfterRemove.ok && rReactAfterRemove.ok,
-    JSON.stringify({ send: rSendAfterRemove.ok, editRows: editResAfterRemove.rows.length, text: msg1AfterAttempt, att: rAttAfterRemove.ok, react: rReactAfterRemove.ok })
+    JSON.stringify({ send: rSendAfterRemove.detail, editRows: editResAfterRemove.rows.length, text: msg1AfterAttempt, att: rAttAfterRemove.detail, react: rReactAfterRemove.detail })
   );
 
   // Establish couple_connections ('connected') between A and B -> BOTH messaging AND partner shared_locations resume!
@@ -532,16 +617,26 @@ async function run() {
   const bLocAsPartner = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT id, location_settings FROM public.shared_locations WHERE id = $1`, [IDS.memberA])).rows);
   assertTest('couple_partner_connection_allows_messaging_and_partner_location', bLocAsPartner.length === 1 && !('coordinates' in bLocAsPartner[0].location_settings), JSON.stringify(bLocAsPartner));
 
-  // 7) Blocking revokes couple connection too and stops messaging, reactions, attachments & storage reads!
-  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.user_blocks (blocker_id, blocked_id) VALUES ($1,$2)`, [IDS.memberA, IDS.memberB]));
-  const rSendBlocked = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'Blocked')`, [convAB1, IDS.memberB])));
-  const bStorBlocked = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [attPath])).rows);
-  assertTest('block_stops_messaging_and_new_storage_reads', rSendBlocked.ok && bStorBlocked.length === 0);
+  // Even after becoming couple partners, A's private memory remains invisible to B!
+  const privMemBPartner = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [privateMemId])).rows);
+  assertTest('private_memory_remains_hidden_from_partner', privMemBPartner.length === 0);
 
-  // 8) Suspended user blocked from chat & storage
-  const rSuspChat = await expectError(() => execAs('authenticated', IDS.suspended, () => db.query(`SELECT public.start_admin_conversation()`)));
-  const rSuspStor = await expectError(() => execAs('authenticated', IDS.suspended, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments','${IDS.suspended}/s.jpg','${IDS.suspended}','${IDS.suspended}')`)));
-  assertTest('suspended_user_blocked', rSuspChat.ok && rSuspStor.ok);
+  // 7) Blocking revokes couple connection too and stops messaging, reactions, attachments, storage reads & group memory reads!
+  await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.user_blocks (blocker_id, blocked_id) VALUES ($1,$2)`, [IDS.memberA, IDS.memberB]));
+  const rSendBlocked = await expectError(() => execAs('authenticated', IDS.memberB, () => db.query(`INSERT INTO public.messages (conversation_id, sender_id, text) VALUES ($1,$2,'Blocked')`, [convAB1, IDS.memberB])), '42501');
+  const bStorBlocked = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [attPath])).rows);
+  const gMemBBlocked = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [groupMemId])).rows);
+  const gStorBBlocked = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT name FROM storage.objects WHERE name = $1`, [groupMemPath])).rows);
+  assertTest(
+    'block_stops_messaging_storage_and_group_memory_reads',
+    rSendBlocked.ok && bStorBlocked.length === 0 && gMemBBlocked.length === 0 && gStorBBlocked.length === 0,
+    JSON.stringify({ send: rSendBlocked.detail, attStor: bStorBlocked.length, gMem: gMemBBlocked.length, gStor: gStorBBlocked.length })
+  );
+
+  // 8) Suspended user blocked from chat & storage (strict SQLSTATE 42501)
+  const rSuspChat = await expectError(() => execAs('authenticated', IDS.suspended, () => db.query(`SELECT public.start_admin_conversation()`)), '42501');
+  const rSuspStor = await expectError(() => execAs('authenticated', IDS.suspended, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments','${IDS.suspended}/s.jpg','${IDS.suspended}','${IDS.suspended}')`)), '42501');
+  assertTest('suspended_user_blocked', rSuspChat.ok && rSuspStor.ok, JSON.stringify({ chat: rSuspChat.detail, stor: rSuspStor.detail }));
 
   const passed = results.filter((r) => r.passed).length;
   const failed = results.filter((r) => !r.passed).length;

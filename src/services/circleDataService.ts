@@ -333,6 +333,7 @@ export const CircleDataService = {
             locationLabel: row.location_label || undefined,
             peopleIncluded: Array.isArray(row.people_included) ? row.people_included : undefined,
             visibility: row.visibility,
+            sharedConversationId: row.shared_conversation_id || undefined,
             uploadedBy: row.uploaded_by,
             uploaderName: userById.get(row.uploaded_by) || 'Member',
             date: formatDisplayDate(row.date || row.created_at),
@@ -361,6 +362,14 @@ export const CircleDataService = {
     }
 
     try {
+      const visibility = item.visibility || 'private';
+      if (visibility === 'group' && !isUuid(item.sharedConversationId)) {
+        return {
+          memory: null,
+          error: 'Please select a specific group conversation before sharing a memory with a group.',
+        };
+      }
+
       const { data, error } = await supabase
         .from('memories')
         .insert({
@@ -372,7 +381,8 @@ export const CircleDataService = {
           description: item.description || '',
           location_label: item.locationLabel || '',
           people_included: item.peopleIncluded || [],
-          visibility: item.visibility || 'partner',
+          visibility,
+          shared_conversation_id: visibility === 'group' ? item.sharedConversationId : null,
           date: toSqlDateString(),
           album: item.album || 'All',
           duration_seconds: item.durationSeconds ?? null,
@@ -388,6 +398,9 @@ export const CircleDataService = {
         memory: {
           ...item,
           id: data.id,
+          visibility: data.visibility || visibility,
+          album: data.album || item.album || 'All',
+          sharedConversationId: data.shared_conversation_id || undefined,
           uploadedBy: data.uploaded_by,
           uploaderName,
           url: item.url,
