@@ -487,10 +487,10 @@ export const INITIAL_MEMORIES: MemoryItem[] = [
   },
   {
     id: 'mem-4',
-    type: 'video',
-    url: 'https://assets.mixkit.co/videos/preview/mixkit-hands-of-a-couple-holding-each-other-41617-large.mp4',
+    type: 'image',
+    url: 'https://images.unsplash.com/photo-1436491865332-7a61a109cc05?auto=format&fit=crop&w=800&q=80',
     title: 'Airport Farewell Moment',
-    caption: 'Short 15-second clip holding hands before boarding the flight',
+    caption: 'Holding hands at the gate before boarding the flight',
     locationLabel: 'JFK International Airport',
     peopleIncluded: ['Alex', 'Maya'],
     visibility: 'partner',
@@ -498,7 +498,6 @@ export const INITIAL_MEMORIES: MemoryItem[] = [
     uploaderName: 'Maya',
     date: 'Jun 10, 2026',
     album: 'Paris Moments',
-    durationSeconds: 15,
     reactions: {
       '🥺': ['user-admin'],
       '❤️': ['user-admin'],

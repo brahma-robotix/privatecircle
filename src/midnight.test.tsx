@@ -66,15 +66,17 @@ describe('Midnight Home and private chat', () => {
   });
 
   it('filters news by topic, keeps preferences local and rejects unsafe URLs', () => {
-    const item = { title: 'Example story', topic: 'Science', source: 'Example', url: 'https://example.org' };
-    expect(headlines([item, null, { ...item, url: 'javascript:void(0)' }])).toEqual([item]);
+    const item = { title: 'Example story', topic: 'Science', language: 'en', source: 'Example', url: 'https://example.org/story' };
+    expect(headlines([item, null, { ...item, url: 'javascript:void(0)' }])).toEqual([
+      expect.objectContaining(item),
+    ]);
     const id = 'midnight-test';
     localStorage.removeItem('pc.topics.' + id);
     render(<NewsStrip userId={id} demo />);
     fireEvent.click(screen.getByText('Interests'));
-    fireEvent.click(screen.getByRole('button', { name: 'Science' }));
-    expect(screen.getByText('Science headlines')).toBeDefined();
-    expect(localStorage.getItem('pc.topics.' + id)).toContain('Science');
+    fireEvent.click(screen.getByRole('button', { name: 'Gaming' }));
+    expect(localStorage.getItem('pc.topics.' + id)).toContain('Gaming');
+    expect(screen.queryByText(/Open Google News/i)).toBeNull();
     localStorage.removeItem('pc.topics.' + id);
   });
 });

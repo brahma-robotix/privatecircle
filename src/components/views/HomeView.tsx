@@ -9,7 +9,7 @@ import { NewsStrip } from './NewsStrip';
 export function HomeView() {
   const { currentUser: me, users, conversationPeers, conversations, setCurrentView,
     setActiveConversationId, setIsMobileSidebarOpen, startAdminConversation,
-    startDirectConversation, startCall, memories, milestones, loveNotes, authMode } = useApp();
+    startDirectConversation, startCall, memories, milestones, loveNotes } = useApp();
   const [composing, compose] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -93,7 +93,7 @@ export function HomeView() {
             {active && <button className="pc-link" onClick={() => setCurrentView('groups')}>Find trusted friends</button>}
           </div>}
         </section>
-        <NewsStrip key={me.id} userId={me.id} demo={authMode === 'mock'}/>
+        <NewsStrip key={me.id} userId={me.id} />
         {active && partner && (
           <section className="pc-card pc-couple">
             <div className="pc-section">
