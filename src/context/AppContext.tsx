@@ -36,10 +36,14 @@ export { useCalling } from './CallingContext';
 export interface AppState {
   currentUser: User | null;
   users: User[];
+  adminUsers?: User[];
   conversations: Conversation[];
+  conversationPeers?: User[];
   messages: Record<string, Message[]>;
   invitations: Invitation[];
   activeConversationId: string | null;
+  chatError?: string | null;
+  clearChatError?: () => void;
   currentView: ViewType;
   isMobileSidebarOpen: boolean;
   activeCall: ActiveCall | null;
@@ -58,6 +62,9 @@ export interface AppState {
 
   // Supabase Auth Properties & Methods
   isAuthChecking: boolean;
+  isPasswordRecovery?: boolean;
+  authCallbackError?: string | null;
+  clearAuthCallbackError?: () => void;
   authMode: 'supabase' | 'mock';
   isCloudOnly: boolean;
   setAuthMode: (mode: 'supabase' | 'mock') => void;
@@ -66,17 +73,15 @@ export interface AppState {
     email: string,
     password: string,
     name: string,
-    inviteCode?: string
+    invitationToken?: string
   ) => Promise<{ error: string | null }>;
   supabaseSignInWithOAuth: (
     provider: 'google' | 'facebook'
   ) => Promise<{ url?: string; error: string | null }>;
-  verifyInvitationCode: (
-    code: string,
-    email?: string
-  ) => Promise<{ valid: boolean; isBootstrapAdmin?: boolean; error: string | null }>;
   supabaseSignOut: () => Promise<void>;
   supabaseResetPassword: (email: string) => Promise<{ success: boolean; error: string | null }>;
+  supabaseUpdatePassword?: (newPassword: string) => Promise<{ success: boolean; error: string | null }>;
+  cancelPasswordRecovery?: () => Promise<void>;
 
   // Navigation & Session
   login: (userId: string) => void;
@@ -89,6 +94,14 @@ export interface AppState {
   setReplyingToMessage: (msg: Message | null) => void;
 
   // Messaging Actions
+  refreshConversations?: () => Promise<void>;
+  startDirectConversation?: (
+    targetUserId: string
+  ) => Promise<{ conversationId: string | null; error: string | null }>;
+  startAdminConversation?: () => Promise<{ conversationId: string | null; error: string | null }>;
+  adminStartConversation?: (
+    targetUserId: string
+  ) => Promise<{ conversationId: string | null; error: string | null }>;
   sendMessage: (
     conversationId: string,
     text: string,
@@ -139,7 +152,8 @@ export interface AppState {
   // Admin Controls
   approveInvitation: (id: string) => Promise<{ success: boolean; error: string | null }>;
   rejectInvitation: (id: string) => Promise<{ success: boolean; error: string | null }>;
-  createInvitationCode: (email: string) => Promise<{ invitation: Invitation | null; error: string | null }>;
+  revokeInvitation?: (id: string) => Promise<{ success: boolean; error: string | null }>;
+  createInvitationCode: (email?: string) => Promise<{ invitation: Invitation | null; token?: string | null; error: string | null }>;
   toggleSuspendMember: (userId: string) => Promise<{ success: boolean; error: string | null }>;
   removeMember: (userId: string) => void;
   refreshAdminData: () => Promise<void>;
@@ -179,6 +193,8 @@ export interface AppState {
 
   // Settings & Profile
   updateUserProfile: (profile: Partial<User>) => void;
+  uploadProfileAvatar?: (file: File) => Promise<{ error: string | null }>;
+  removeProfileAvatar?: () => Promise<{ error: string | null }>;
   terminateDeviceSession: (sessionId: string) => void;
   terminateAllOtherSessions: () => void;
   resetToMockData: () => void;
@@ -249,9 +265,9 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
     email: string,
     password: string,
     name: string,
-    inviteCode?: string
+    invitationToken?: string
   ) => {
-    const res = await auth.supabaseSignUp(email, password, name, inviteCode);
+    const res = await auth.supabaseSignUp(email, password, name, invitationToken);
     if (!res.error) {
       hub.setCurrentView('chat');
     }
@@ -291,15 +307,46 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
     calling.resetCallingMockState();
   };
 
+  const startDirectConversation = async (targetUserId: string) => {
+    const res = await chat.startDirectConversation(targetUserId);
+    if (res.conversationId && !res.error) {
+      hub.setCurrentView('chat');
+      hub.setIsMobileSidebarOpen(false);
+    }
+    return res;
+  };
+
+  const startAdminConversation = async () => {
+    const res = await chat.startAdminConversation();
+    if (res.conversationId && !res.error) {
+      hub.setCurrentView('chat');
+      hub.setIsMobileSidebarOpen(false);
+    }
+    return res;
+  };
+
+  const adminStartConversation = async (targetUserId: string) => {
+    const res = await chat.adminStartConversation(targetUserId);
+    if (res.conversationId && !res.error) {
+      hub.setCurrentView('chat');
+      hub.setIsMobileSidebarOpen(false);
+    }
+    return res;
+  };
+
   return (
     <AppContext.Provider
       value={{
         currentUser: auth.currentUser,
         users: auth.users,
+        adminUsers: auth.adminUsers,
         conversations: chat.conversations,
+        conversationPeers: chat.conversationPeers,
         messages: chat.messages,
         invitations: auth.invitations,
         activeConversationId: chat.activeConversationId,
+        chatError: chat.chatError,
+        clearChatError: chat.clearChatError,
         currentView: hub.currentView,
         isMobileSidebarOpen: hub.isMobileSidebarOpen,
         activeCall: calling.activeCall,
@@ -316,15 +363,19 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
         replyingToMessage: chat.replyingToMessage,
         unreadNotificationsCount: hub.unreadNotificationsCount,
         isAuthChecking: auth.isAuthChecking,
+        isPasswordRecovery: auth.isPasswordRecovery,
+        authCallbackError: auth.authCallbackError,
+        clearAuthCallbackError: auth.clearAuthCallbackError,
         authMode: auth.authMode,
         isCloudOnly: auth.isCloudOnly,
         setAuthMode: auth.setAuthMode,
         supabaseSignIn,
         supabaseSignUp,
         supabaseSignInWithOAuth: auth.supabaseSignInWithOAuth,
-        verifyInvitationCode: auth.verifyInvitationCode,
         supabaseSignOut,
         supabaseResetPassword: auth.supabaseResetPassword,
+        supabaseUpdatePassword: auth.supabaseUpdatePassword,
+        cancelPasswordRecovery: auth.cancelPasswordRecovery,
         login,
         logout,
         setActiveConversationId: chat.setActiveConversationId,
@@ -333,6 +384,10 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
         setIsLocationModalOpen: hub.setIsLocationModalOpen,
         setIsNotificationsModalOpen: hub.setIsNotificationsModalOpen,
         setReplyingToMessage: chat.setReplyingToMessage,
+        refreshConversations: chat.refreshConversations,
+        startDirectConversation,
+        startAdminConversation,
+        adminStartConversation,
         sendMessage: chat.sendMessage,
         toggleReaction: chat.toggleReaction,
         editMessage: chat.editMessage,
@@ -356,6 +411,7 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
         requestAccountDeletion: auth.requestAccountDeletion,
         approveInvitation: auth.approveInvitation,
         rejectInvitation: auth.rejectInvitation,
+        revokeInvitation: auth.revokeInvitation,
         createInvitationCode: auth.createInvitationCode,
         toggleSuspendMember: auth.toggleSuspendMember,
         removeMember: auth.removeMember,
@@ -374,6 +430,8 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
         markNotificationRead: hub.markNotificationRead,
         markAllNotificationsRead: hub.markAllNotificationsRead,
         updateUserProfile: auth.updateUserProfile,
+        uploadProfileAvatar: auth.uploadProfileAvatar,
+        removeProfileAvatar: auth.removeProfileAvatar,
         terminateDeviceSession: auth.terminateDeviceSession,
         terminateAllOtherSessions: auth.terminateAllOtherSessions,
         resetToMockData,

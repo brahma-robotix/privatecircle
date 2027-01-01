@@ -51,9 +51,9 @@ describe('Security Hardening & Access Control Verification', () => {
       const updateRoleRes = await AdminService.updateUserRole('user-target-1', 'admin');
       expect(updateRoleRes.success).toBe(false);
       expect(updateRoleRes.error).toContain('Administrator access required');
-      expect(mockRpc).toHaveBeenCalledWith('admin_update_profile_access', expect.objectContaining({
-        target_user_id: 'user-target-1',
-        new_role: 'admin',
+      expect(mockRpc).toHaveBeenCalledWith('admin_set_profile_access', expect.objectContaining({
+        p_user_id: 'user-target-1',
+        p_role: 'admin',
       }));
     });
 
@@ -157,71 +157,109 @@ describe('Security Hardening & Access Control Verification', () => {
 
       const res = await AdminService.toggleUserSuspension('target-user-id', 'suspended');
       expect(res.success).toBe(true);
-      expect(mockRpc).toHaveBeenCalledWith('admin_update_profile_access', {
-        target_user_id: 'target-user-id',
-        new_role: 'member',
-        new_status: 'suspended',
+      expect(mockRpc).toHaveBeenCalledWith('admin_set_profile_access', {
+        p_user_id: 'target-user-id',
+        p_role: 'member',
+        p_status: 'suspended',
       });
     });
   });
 
   describe('3. Invitation Abuse & Tamper Resistance', () => {
-    it('rejects invitation verification when code or email is empty or whitespace', async () => {
+    it('rejects normal signup without an invitation token before invoking auth.signUp', async () => {
+      const mockSignUp = vi.fn();
       vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({
+        auth: { signUp: mockSignUp },
+      } as any);
 
-      const emptyCode = await AuthService.verifyInvitationCode('', 'valid@example.com');
-      expect(emptyCode.valid).toBe(false);
-      expect(emptyCode.error).toContain('Enter the invitation code');
+      const missingRes = await AuthService.signUp('new@example.com', 'Password123!', 'New Member');
+      expect(missingRes.user).toBeNull();
+      expect(missingRes.error).toContain('invitation token is required');
 
-      const emptyEmail = await AuthService.verifyInvitationCode('SOMECODE', '   ');
-      expect(emptyEmail.valid).toBe(false);
-      expect(emptyEmail.error).toContain('Enter the invitation code');
+      const blankRes = await AuthService.signUp('new@example.com', 'Password123!', 'New Member', '   ');
+      expect(blankRes.user).toBeNull();
+      expect(blankRes.error).toContain('invitation token is required');
+      expect(mockSignUp).not.toHaveBeenCalled();
     });
 
-    it('invokes RPC verify_invitation_code with sanitized uppercase code and lowercase email', async () => {
-      const mockRpc = vi.fn().mockResolvedValue({
-        data: true,
+    it('submits privatecircle_invite_token cleanly without role escalation metadata and assigns member role from DB', async () => {
+      const mockSignUp = vi.fn().mockResolvedValue({
+        data: {
+          user: { id: 'member-uuid-1' },
+          session: { access_token: 'session-token' },
+        },
         error: null,
       });
 
-      const mockSupabase = {
-        rpc: mockRpc,
-      } as any;
-
       vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
-      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue(mockSupabase);
-
-      const result = await AuthService.verifyInvitationCode('  invite-abc-123  ', '  Alice@Domain.Com ');
-      expect(result.valid).toBe(true);
-      expect(mockRpc).toHaveBeenCalledWith('verify_invitation_code', {
-        p_code: 'INVITE-ABC-123',
-        p_email: 'alice@domain.com',
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({
+        auth: { signUp: mockSignUp },
+      } as any);
+      vi.spyOn(AuthService, 'fetchProfile').mockResolvedValue({
+        id: 'member-uuid-1',
+        email: 'invited@example.com',
+        name: 'Invited Member',
+        role: 'member',
+        status: 'active',
       });
-    });
-
-    it('rejects signup if invitation verification returns invalid or mismatched email', async () => {
-      const mockRpc = vi.fn().mockResolvedValue({
-        data: false, // RPC returned false (invalid, expired, or email mismatch)
-        error: null,
-      });
-
-      const mockSupabase = {
-        rpc: mockRpc,
-      } as any;
-
-      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
-      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue(mockSupabase);
 
       const res = await AuthService.signUp(
-        'attacker@evil.com',
+        '  Invited@Example.COM ',
         'Password123!',
-        'Attacker',
-        'STOLEN-CODE'
+        '  Invited Member  ',
+        '  MixedCaseToken_AbC123  '
       );
 
-      expect(res.user).toBeNull();
-      expect(res.session).toBeNull();
-      expect(res.error).toContain('Invalid, expired, already used, or email-mismatched');
+      expect(res.error).toBeNull();
+      expect(res.user?.role).toBe('member');
+      expect(mockSignUp).toHaveBeenCalledWith({
+        email: 'invited@example.com',
+        password: 'Password123!',
+        options: {
+          data: {
+            name: 'Invited Member',
+            privatecircle_invite_token: 'MixedCaseToken_AbC123',
+          },
+        },
+      });
+      const sentMetadata = mockSignUp.mock.calls[0][0].options.data;
+      expect('role' in sentMetadata).toBe(false);
+      expect('status' in sentMetadata).toBe(false);
+    });
+
+    it('surfaces useful errors when trigger rejects wrong email, invalid, expired, or reused tokens', async () => {
+      const cases = [
+        { raw: 'Invitation email mismatch for user', expected: /does not match the email/i },
+        { raw: 'Invalid invitation token', expected: /Invalid invitation token/i },
+        { raw: 'Invitation token has expired', expected: /expired/i },
+        { raw: 'Invitation token has already been used', expected: /already been used/i },
+        { raw: 'Invitation token has been revoked', expected: /revoked by an administrator/i },
+        { raw: 'Invalid, expired, or already used invitation token', expected: /may be invalid, expired, revoked, or already used/i },
+        { raw: 'Database error saving new user', expected: /rejected by invitation verification/i },
+      ];
+
+      for (const testCase of cases) {
+        const mockSignUp = vi.fn().mockResolvedValue({
+          data: { user: null, session: null },
+          error: { message: testCase.raw },
+        });
+        vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+        vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({
+          auth: { signUp: mockSignUp },
+        } as any);
+
+        const res = await AuthService.signUp(
+          'candidate@example.com',
+          'Password123!',
+          'Candidate',
+          'some-token'
+        );
+
+        expect(res.user).toBeNull();
+        expect(res.session).toBeNull();
+        expect(res.error).toMatch(testCase.expected);
+      }
     });
   });
 

@@ -1,5 +1,11 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
+// Snapshot initial callback hash/query before Supabase Auth consumes URL parameters.
+export const INITIAL_AUTH_CALLBACK =
+  typeof window !== 'undefined'
+    ? { hash: window.location.hash || '', search: window.location.search || '' }
+    : { hash: '', search: '' };
+
 // Retrieve environment variables exposed by Vite
 const rawUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
 const rawKey = (

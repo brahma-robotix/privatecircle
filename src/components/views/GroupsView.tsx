@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { GroupChatModal } from '../chat/GroupChatModal';
+import { TrustedContactsPanel } from '../contacts/TrustedContactsPanel';
 import { Badge } from '../common/Badge';
+import { Avatar } from '../common/Avatar';
 
 export const GroupsView: React.FC = () => {
   const {
@@ -115,12 +117,12 @@ export const GroupsView: React.FC = () => {
           <div className="members-grid">
             {groupMembers.map((member) => (
               <div key={member.id} className="member-card">
-                <div
+                <Avatar
+                  name={member.name}
+                  avatarBg={member.avatarBg}
+                  avatarUrl={member.avatarUrl}
                   className="member-card-avatar"
-                  style={{ backgroundColor: member.avatarBg }}
-                >
-                  {member.name.charAt(0)}
-                </div>
+                />
                 <div className="member-card-info">
                   <div className="member-name-row">
                     <span className="member-name">{member.name}</span>
@@ -161,6 +163,8 @@ export const GroupsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <TrustedContactsPanel />
 
       {showAddModal && (
         <GroupChatModal

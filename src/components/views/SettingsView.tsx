@@ -2,13 +2,16 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StorageService } from '../../services/storageService';
 import { DeviceSessionService } from '../../services/deviceSessionService';
+import { validateNewPasswordPair } from '../../services/authService';
 import { Badge } from '../common/Badge';
+import { ProfileAvatarEditor } from '../profile/ProfileAvatarEditor';
 
 export const SettingsView: React.FC = () => {
   const {
     currentUser,
     authMode,
     updateUserProfile,
+    supabaseUpdatePassword,
     locationAuditLog,
     resetToMockData,
     deviceSessions,
@@ -22,6 +25,11 @@ export const SettingsView: React.FC = () => {
   const [pinLockEnabled, setPinLockEnabled] = useState(false);
   const [pinCode, setPinCode] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordUpdating, setPasswordUpdating] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
   // Device Sessions State
   const [showReauthModal, setShowReauthModal] = useState(false);
@@ -54,6 +62,35 @@ export const SettingsView: React.FC = () => {
     updateUserProfile({ name, bio, avatarBg });
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 2000);
+  };
+
+  const handleUpdateAccountPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    const validationError = validateNewPasswordPair(newPassword, confirmPassword);
+    if (validationError) {
+      setPasswordError(validationError);
+      return;
+    }
+    if (!supabaseUpdatePassword) {
+      setPasswordError('Password update is unavailable in this environment.');
+      return;
+    }
+
+    setPasswordUpdating(true);
+    const { success, error } = await supabaseUpdatePassword(newPassword);
+    setPasswordUpdating(false);
+
+    if (error || !success) {
+      setPasswordError(error || 'Failed to update password.');
+      return;
+    }
+
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordSuccess('Account password updated successfully.');
   };
 
   const handleExportData = () => {
@@ -99,12 +136,11 @@ export const SettingsView: React.FC = () => {
 
           <form onSubmit={handleSaveProfile} className="settings-form">
             <div className="form-avatar-preview-row">
-              <div
-                className="preview-avatar"
-                style={{ backgroundColor: avatarBg }}
-              >
-                {name.charAt(0) || currentUser.name.charAt(0)}
-              </div>
+              <ProfileAvatarEditor
+                previewClassName="preview-avatar"
+                previewName={name}
+                previewBg={avatarBg}
+              />
               <div className="color-swatch-list">
                 <span className="swatch-label">Avatar Color</span>
                 <div className="swatches">
@@ -163,6 +199,64 @@ export const SettingsView: React.FC = () => {
               )}
             </div>
           </form>
+
+          {authMode === 'supabase' && (
+            <>
+              <hr className="divider-subtle" />
+              <form onSubmit={handleUpdateAccountPassword} className="settings-form">
+                <h4 style={{ marginBottom: '0.5rem' }}>Change Account Password</h4>
+                {passwordError && (
+                  <div className="error-alert" role="alert" style={{ marginBottom: '0.75rem' }}>
+                    <span>⚠️ {passwordError}</span>
+                  </div>
+                )}
+                {passwordSuccess && (
+                  <div className="auth-success-alert" role="status" style={{ marginBottom: '0.75rem' }}>
+                    <span>✓ {passwordSuccess}</span>
+                  </div>
+                )}
+                <div className="form-group">
+                  <label htmlFor="settings-new-password">New Password (min. 6 characters)</label>
+                  <input
+                    id="settings-new-password"
+                    type="password"
+                    className="rel-input"
+                    placeholder="Enter new password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    minLength={6}
+                    required
+                    disabled={passwordUpdating}
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="settings-confirm-password">Confirm New Password</label>
+                  <input
+                    id="settings-confirm-password"
+                    type="password"
+                    className="rel-input"
+                    placeholder="Confirm new password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    minLength={6}
+                    required
+                    disabled={passwordUpdating}
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="form-actions-row">
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={passwordUpdating}
+                  >
+                    {passwordUpdating ? 'Updating...' : 'Update Password'}
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
         </div>
 
         {/* Privacy & Discretion Card */}

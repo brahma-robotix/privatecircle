@@ -3,6 +3,7 @@ import { AppProvider, useAuth, useCircleHub } from './context/AppContext';
 import { AlertBanner } from './components/common/AlertBanner';
 import { Header } from './components/common/Header';
 import { LoginScreen } from './components/auth/LoginScreen';
+import { PasswordRecoveryScreen } from './components/auth/PasswordRecoveryScreen';
 import { SidebarDock } from './components/navigation/SidebarDock';
 import { MobileBottomNav } from './components/navigation/MobileBottomNav';
 import { Sidebar } from './components/chat/Sidebar';
@@ -24,12 +25,16 @@ import { LoadingScreen } from './components/common/LoadingScreen';
 import './App.css';
 
 const MainAppContent: React.FC = () => {
-  const { currentUser, isAuthChecking } = useAuth();
+  const { currentUser, isAuthChecking, isPasswordRecovery, authMode } = useAuth();
   const { currentView } = useCircleHub();
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   if (isAuthChecking) {
     return <LoadingScreen message="Verifying private circle session..." />;
+  }
+
+  if (authMode === 'supabase' && isPasswordRecovery && currentUser) {
+    return <PasswordRecoveryScreen />;
   }
 
   if (!currentUser) {

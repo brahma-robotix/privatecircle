@@ -1,39 +1,57 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import {
+  buildInvitationLink,
+  buildInvitationShareUrls,
+  resolveInvitationStatus,
+} from '../../services/adminService';
 import { Badge } from '../common/Badge';
-import { User } from '../../types';
+import { Avatar } from '../common/Avatar';
+import { Invitation, User } from '../../types';
 
 export const AdminDashboard: React.FC = () => {
   const {
     currentUser,
     users,
+    adminUsers,
     invitations,
     locationAuditLog,
     recordLocationAudit,
-    approveInvitation,
-    rejectInvitation,
+    revokeInvitation,
     createInvitationCode,
     toggleSuspendMember,
     removeMember,
+    adminStartConversation,
     authMode,
     refreshAdminData,
   } = useApp();
 
   const [notification, setNotification] = useState<string | null>(null);
-  const [newInviteEmail, setNewInviteEmail] = useState('');
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [latestCode, setLatestCode] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [messagingUserId, setMessagingUserId] = useState<string | null>(null);
+  const [oneTimeInvite, setOneTimeInvite] = useState<{ id?: string; token: string; expiresAt?: string } | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [viewedLocations, setViewedLocations] = useState<Record<string, boolean>>({});
 
-  // Access check
-  if (!currentUser || currentUser.role !== 'admin') {
+  // Clear one-time plaintext invitation token from memory whenever leaving the dashboard
+  useEffect(() => {
+    return () => {
+      setOneTimeInvite(null);
+    };
+  }, []);
+
+  // Access check: visible only to authenticated, active administrators
+  if (!currentUser || currentUser.role !== 'admin' || currentUser.status !== 'active') {
     return (
       <div className="admin-access-denied">
         <div className="denied-card">
           <span className="denied-icon">🚫</span>
           <h3>Access Restricted</h3>
           <p>
-            The Admin Dashboard is only visible to circle administrators. Your account has standard member privileges.
+            The Admin Dashboard is only visible to active circle administrators. Your account does not have administrator privileges.
           </p>
         </div>
       </div>
@@ -51,44 +69,94 @@ export const AdminDashboard: React.FC = () => {
     import.meta.env.VITE_PUBLIC_APP_URL?.trim() ||
     (typeof window !== 'undefined' && window.location.origin ? window.location.origin : 'https://privatecircle.app');
 
-  const copyToClipboard = (code: string) => {
-    navigator.clipboard.writeText(code);
-    showFeedback(`📋 Copied invite code "${code}" to clipboard!`);
+  const copyToClipboard = async (value: string, successText = '📋 Copied to clipboard!') => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      showFeedback(successText);
+    } catch {
+      showFeedback('⚠️ Could not access clipboard automatically. Please copy the token manually.');
+    }
   };
 
-  const copyInviteLink = (code: string) => {
-    const link = `${publicAppUrl}?invite=${encodeURIComponent(code)}`;
-    navigator.clipboard.writeText(link);
-    showFeedback(`🔗 Copied invite link to clipboard!`);
+  const handleCopyOneTimeToken = async (token: string) => {
+    try {
+      await navigator.clipboard?.writeText(token);
+      setCopiedToken(true);
+      showFeedback('📋 Copied one-time invitation token to clipboard!');
+    } catch {
+      showFeedback('⚠️ Could not access clipboard automatically. Please copy the token manually.');
+    }
   };
 
-  const handleApprove = async (id: string, email: string) => {
-    if (authMode === 'mock') {
-      approveInvitation(id);
-      showFeedback(`[Prototype Action] Approved invitation for "${email}".`);
+  const buildOneTimeInviteLink = (token: string) =>
+    buildInvitationLink(publicAppUrl, token);
+
+  const handleCopyOneTimeLink = async (token: string) => {
+    const link = buildOneTimeInviteLink(token);
+    try {
+      await navigator.clipboard?.writeText(link);
+      setCopiedLink(true);
+      showFeedback('🔗 Copied one-time invitation link to clipboard!');
+    } catch {
+      showFeedback('⚠️ Could not access clipboard automatically. Please copy the link manually.');
+    }
+  };
+
+  const handleNativeShare = async (link: string) => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'PrivateCircle Invitation',
+          text: 'Join our PrivateCircle using this single-use link (expires in 48 hours):',
+          url: link,
+        });
+        return;
+      } catch {
+        // User cancelled share or browser blocked Web Share API; fallback below.
+      }
+    }
+    await copyToClipboard(link, '🔗 Copied invitation link to clipboard!');
+  };
+
+  const handleRevoke = async (inv: Invitation) => {
+    if (!revokeInvitation) {
+      showFeedback('⚠️ Revoke action is unavailable.');
       return;
     }
-
-    const res = await approveInvitation(id);
-    if (res.error) {
-      showFeedback(`⚠️ Failed to approve: ${res.error}`);
-    } else {
-      showFeedback(`Approved invitation for "${email}".`);
+    setInviteError(null);
+    setRevokingId(inv.id);
+    try {
+      const res = await revokeInvitation(inv.id);
+      if (res.error) {
+        setInviteError(res.error);
+        showFeedback(`⚠️ Failed to revoke: ${res.error}`);
+      } else {
+        if (oneTimeInvite?.id === inv.id) {
+          setOneTimeInvite(null);
+          setCopiedToken(false);
+          setCopiedLink(false);
+        }
+        showFeedback(
+          authMode === 'supabase'
+            ? 'Invitation revoked. It can no longer be used to register.'
+            : '[Prototype Action] Invitation revoked.'
+        );
+      }
+    } finally {
+      setRevokingId(null);
     }
   };
 
-  const handleReject = async (id: string, email: string) => {
-    if (authMode === 'mock') {
-      rejectInvitation(id);
-      showFeedback(`[Prototype Action] Rejected invitation for "${email}".`);
-      return;
-    }
-
-    const res = await rejectInvitation(id);
-    if (res.error) {
-      showFeedback(`⚠️ Failed to reject: ${res.error}`);
-    } else {
-      showFeedback(`Rejected invitation for "${email}".`);
+  const handleMessageMember = async (member: User) => {
+    if (!adminStartConversation || member.status !== 'active' || messagingUserId) return;
+    setMessagingUserId(member.id);
+    try {
+      const res = await adminStartConversation(member.id);
+      if (res.error) {
+        showFeedback(`⚠️ Failed to open chat: ${res.error}`);
+      }
+    } finally {
+      setMessagingUserId(null);
     }
   };
 
@@ -125,19 +193,29 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleCreateNewInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newInviteEmail.trim()) return;
+  const handleCreateNewInvite = async () => {
+    setInviteError(null);
+    setCopiedToken(false);
+    setCopiedLink(false);
+    setOneTimeInvite(null);
 
     setIsSubmitting(true);
     try {
-      const res = await createInvitationCode(newInviteEmail.trim());
+      const res = await createInvitationCode();
+      const issuedToken = res.token || null;
+
       if (res.error) {
+        setInviteError(res.error);
         showFeedback(`⚠️ ${res.error}`);
-      } else if (res.invitation) {
-        setLatestCode(res.invitation.code || null);
-        showFeedback(`Created invitation for "${newInviteEmail.trim()}". Code: ${res.invitation.code}`);
-        setNewInviteEmail('');
+      } else if (issuedToken) {
+        setOneTimeInvite({
+          id: res.invitation?.id,
+          token: issuedToken,
+          expiresAt: res.invitation?.expiresAt,
+        });
+        showFeedback('Unique invitation link generated (single-use, expires in 48 hours).');
+      } else {
+        setInviteError('No invitation link was returned by the server.');
       }
     } finally {
       setIsSubmitting(false);
@@ -157,8 +235,29 @@ export const AdminDashboard: React.FC = () => {
     );
   };
 
-  const pendingInvites = invitations.filter((inv) => inv.status === 'pending');
-  const pastInvites = invitations.filter((inv) => inv.status !== 'pending');
+  const adminMembers = authMode === 'supabase' ? (adminUsers ?? users) : users;
+  const normalizedInvitations = invitations.map((inv) => ({
+    inv,
+    effectiveStatus: resolveInvitationStatus(inv),
+  }));
+  const activePendingCount = normalizedInvitations.filter(
+    (entry) => entry.effectiveStatus === 'pending'
+  ).length;
+  const statusBadgeVariant = (status: 'pending' | 'used' | 'expired' | 'revoked') => {
+    switch (status) {
+      case 'pending':
+        return 'warning';
+      case 'used':
+        return 'success';
+      case 'revoked':
+        return 'danger';
+      case 'expired':
+      default:
+        return 'neutral';
+    }
+  };
+  const statusLabel = (status: 'pending' | 'used' | 'expired' | 'revoked') =>
+    status.charAt(0).toUpperCase() + status.slice(1);
 
   return (
     <div className="admin-container">
@@ -180,7 +279,7 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Real Invite Form */}
+      {/* Admin Invitation Management Section */}
       <div className="admin-card invite-simulation-card">
         <div className="card-title-row">
           <h3>Create New Circle Invitation</h3>
@@ -196,78 +295,162 @@ export const AdminDashboard: React.FC = () => {
           )}
         </div>
         <p className="section-note">
-          Issue a private invite token to a partner or trusted friend. Only users with an approved invitation code can register into your private circle.
+          Generate one unique, single-use invitation link per friend. No email is required — each link expires automatically after 48 hours and can be revoked anytime before it is used.
         </p>
-        <form onSubmit={handleCreateNewInvite} className="invite-form">
-          <input
-            type="email"
-            placeholder="Enter trusted friend or partner's email address..."
-            value={newInviteEmail}
-            onChange={(e) => setNewInviteEmail(e.target.value)}
-            className="invite-input"
-            disabled={isSubmitting}
-          />
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={!newInviteEmail.trim() || isSubmitting}
-          >
-            {isSubmitting ? 'Generating...' : 'Generate Invite Code'}
-          </button>
-        </form>
 
-        {latestCode && (
-          <div
-            className="latest-invite-alert"
-            style={{
-              marginTop: '1rem',
-              padding: '0.85rem 1.25rem',
-              backgroundColor: '#09090b',
-              border: '1px solid #27272a',
-              borderRadius: '8px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <div>
-              <span style={{ fontSize: '0.8rem', color: '#a1a1aa', display: 'block' }}>
-                Recently Generated Invitation Code:
-              </span>
-              <span style={{ fontFamily: 'monospace', fontSize: '1.2rem', color: '#e11d48', fontWeight: 'bold' }}>
-                {latestCode}
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn-action btn-secondary"
-                onClick={() => copyToClipboard(latestCode)}
-                title="Copy code only"
-              >
-                📋 Copy Code
-              </button>
-              <button
-                type="button"
-                className="btn-action btn-success"
-                onClick={() => copyInviteLink(latestCode)}
-                title="Copy direct registration link with code"
-              >
-                🔗 Copy Invite Link
-              </button>
-            </div>
+        {inviteError && (
+          <div className="error-alert" role="alert" style={{ marginBottom: '0.75rem' }}>
+            <span>⚠️ {inviteError}</span>
           </div>
         )}
 
+        <div className="invite-form" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={handleCreateNewInvite}
+            disabled={isSubmitting}
+          >
+            {isSubmitting ? 'Generating...' : 'Generate Invitation'}
+          </button>
+          <span style={{ fontSize: '0.8rem', color: '#a1a1aa' }}>
+            Single-use • Valid for 48 hours • {activePendingCount} active link{activePendingCount === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        {oneTimeInvite && (() => {
+          const inviteLink = buildOneTimeInviteLink(oneTimeInvite.token);
+          const shareUrls = buildInvitationShareUrls(inviteLink);
+          return (
+            <div
+              className="latest-invite-alert"
+              role="region"
+              aria-label="Generated invitation link"
+              style={{
+                marginTop: '1rem',
+                padding: '0.85rem 1.25rem',
+                backgroundColor: '#09090b',
+                border: '1px solid #27272a',
+                borderRadius: '8px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.75rem',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+                <div>
+                  <span style={{ fontSize: '0.8rem', color: '#a1a1aa', display: 'block' }}>
+                    One-Time Invitation Link — shown once only {oneTimeInvite.expiresAt ? `(expires ${oneTimeInvite.expiresAt})` : '(valid for 48 hours)'}:
+                  </span>
+                  <span style={{ fontSize: '0.75rem', color: '#fbbf24', display: 'block', marginTop: '2px' }}>
+                    Copy or share this link now. After you dismiss or leave this page, the full link cannot be recovered — only the masked token stays visible.
+                  </span>
+                  <code
+                    data-testid="one-time-invite-link"
+                    style={{
+                      fontFamily: 'monospace',
+                      fontSize: '0.88rem',
+                      color: '#93c5fd',
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    {inviteLink}
+                  </code>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn-action btn-secondary"
+                    onClick={() => handleCopyOneTimeLink(oneTimeInvite.token)}
+                    title="Copy invitation link"
+                  >
+                    {copiedLink ? '✓ Copied Link' : '🔗 Copy Link'}
+                  </button>
+                  <a
+                    href={shareUrls.whatsapp}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-action btn-success"
+                    style={{ textDecoration: 'none' }}
+                    title="Share on WhatsApp"
+                  >
+                    WhatsApp
+                  </a>
+                  <a
+                    href={shareUrls.telegram}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-action btn-secondary"
+                    style={{ textDecoration: 'none' }}
+                    title="Share on Telegram"
+                  >
+                    Telegram
+                  </a>
+                  <button
+                    type="button"
+                    className="btn-action btn-secondary"
+                    onClick={() => handleNativeShare(inviteLink)}
+                    title="Share via device share menu"
+                  >
+                    Share
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-action"
+                    onClick={() => {
+                      setOneTimeInvite(null);
+                      setCopiedToken(false);
+                      setCopiedLink(false);
+                    }}
+                    title="Dismiss banner"
+                  >
+                    ✕ Done
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.76rem', color: '#a1a1aa' }}>Token:</span>
+                <code
+                  data-testid="one-time-invite-token"
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: '0.85rem',
+                    color: '#e11d48',
+                    fontWeight: 'bold',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {oneTimeInvite.token}
+                </code>
+                <button
+                  type="button"
+                  className="btn-action btn-secondary"
+                  onClick={() => handleCopyOneTimeToken(oneTimeInvite.token)}
+                  title="Copy invitation token"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                >
+                  {copiedToken ? '✓ Copied Token' : '📋 Copy Token'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         <div style={{ marginTop: '0.75rem', padding: '0.75rem 1rem', background: '#18181b', borderRadius: '6px', fontSize: '0.8rem', color: '#a1a1aa', border: '1px solid #27272a' }}>
-          📱 <strong style={{ color: '#f4f4f5' }}>Live Mobile Link:</strong> Your invite link is connected to: (<code style={{ color: '#e11d48' }}>{publicAppUrl}</code>). You can open it on <strong>any phone or device anywhere</strong>!
+          📱 <strong style={{ color: '#f4f4f5' }}>Share Securely:</strong> Send each link privately to one friend via WhatsApp, Telegram, or any platform. Base URL: <code style={{ color: '#e11d48' }}>{publicAppUrl}</code>.
+          {/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(publicAppUrl) && (
+            <span style={{ display: 'block', marginTop: '0.35rem', color: '#fbbf24' }}>
+              ⚠️ You are on localhost — open Admin Dashboard from your public HTTPS URL before generating links to share on mobile.
+            </span>
+          )}
         </div>
       </div>
 
       {/* Approved Members Table */}
       <div className="admin-card">
         <div className="card-title-row">
-          <h3>Approved Circle Members ({users.length})</h3>
+          <h3>Approved Circle Members ({adminMembers.length})</h3>
           <span className="prototype-tag">
             {authMode === 'supabase' ? 'Cloud Directory' : 'Local Simulation'}
           </span>
@@ -288,19 +471,19 @@ export const AdminDashboard: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {users.map((user) => {
+              {adminMembers.map((user) => {
                 const isSelf = user.id === currentUser.id;
 
                 return (
                   <tr key={user.id}>
                     <td>
                       <div className="member-cell">
-                        <div
+                        <Avatar
+                          name={user.name}
+                          avatarBg={user.avatarBg}
+                          avatarUrl={user.avatarUrl}
                           className="member-mini-avatar"
-                          style={{ backgroundColor: user.avatarBg }}
-                        >
-                          {user.name.charAt(0)}
-                        </div>
+                        />
                         <div>
                           <div className="member-cell-name">
                             {user.name} {isSelf && '(You)'}
@@ -327,6 +510,20 @@ export const AdminDashboard: React.FC = () => {
                         <span className="self-action-note">Current Session</span>
                       ) : (
                         <div className="action-buttons-group">
+                          <button
+                            type="button"
+                            className="btn-action btn-primary"
+                            onClick={() => handleMessageMember(user)}
+                            disabled={user.status !== 'active' || messagingUserId !== null}
+                            title={
+                              user.status === 'active'
+                                ? `Start private conversation with ${user.name}`
+                                : 'Suspended members cannot receive new messages'
+                            }
+                            aria-label={`Message ${user.name}`}
+                          >
+                            {messagingUserId === user.id ? 'Opening...' : 'Message'}
+                          </button>
                           <button
                             className={`btn-action ${user.status === 'active' ? 'btn-warn' : 'btn-success'}`}
                             onClick={() =>
@@ -375,7 +572,7 @@ export const AdminDashboard: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {users.map((member) => {
+              {adminMembers.map((member) => {
                 const loc = member.locationSettings;
                 const isLocEnabled = loc?.enabled;
                 const hasAdminConsent = loc?.audience === 'partner_and_admin';
@@ -477,129 +674,81 @@ export const AdminDashboard: React.FC = () => {
         )}
       </div>
 
-      {/* Pending Invitations Table */}
+      {/* Invitation Links Table */}
       <div className="admin-card">
         <div className="card-title-row">
-          <h3>Pending Access Requests ({pendingInvites.length})</h3>
+          <h3>Invitation Links ({normalizedInvitations.length})</h3>
           <span className="prototype-tag">
-            {authMode === 'supabase' ? 'Invite Queue' : 'Actionable Mockup'}
+            {authMode === 'supabase' ? 'Single-Use • 48h Expiry' : 'Local Simulation'}
           </span>
         </div>
         <p className="section-note">
-          Invitations requested by circle members awaiting administrator approval.
+          Each invitation works for exactly one registration within 48 hours. Only masked tokens are stored and displayed here after generation.
         </p>
 
-        {pendingInvites.length === 0 ? (
+        {normalizedInvitations.length === 0 ? (
           <div className="empty-table-placeholder">
-            <p>No pending invitations at this time.</p>
+            <p>No invitations generated yet. Click &ldquo;Generate Invitation&rdquo; above to create one.</p>
           </div>
         ) : (
           <div className="table-responsive">
             <table className="admin-table">
               <thead>
                 <tr>
-                  <th>Requested Email</th>
-                  <th>Invite Code</th>
-                  <th>Invited By</th>
-                  <th>Requested Date</th>
+                  <th>Masked Token</th>
+                  <th>Created Date</th>
+                  <th>Expiry Date</th>
                   <th>Status</th>
-                  <th>Review Actions</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {pendingInvites.map((inv) => (
-                  <tr key={inv.id}>
-                    <td className="font-semibold">{inv.email}</td>
-                    <td>
-                      {inv.code ? (
-                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                          <span style={{ fontFamily: 'monospace', color: '#e11d48', fontSize: '0.85rem' }}>
-                            {inv.code}
-                          </span>
+                {normalizedInvitations.map(({ inv, effectiveStatus }) => {
+                  const canManage = effectiveStatus === 'pending';
+
+                  return (
+                    <tr key={inv.id}>
+                      <td>
+                        <code
+                          data-testid={`masked-token-${inv.id}`}
+                          style={{
+                            fontFamily: 'monospace',
+                            color: canManage ? '#f4f4f5' : '#71717a',
+                            fontSize: '0.85rem',
+                          }}
+                        >
+                          {inv.maskedToken || '••••'}
+                        </code>
+                      </td>
+                      <td className="font-mono text-xs">{inv.createdAt}</td>
+                      <td className="font-mono text-xs">{inv.expiresAt || '—'}</td>
+                      <td>
+                        <Badge
+                          label={statusLabel(effectiveStatus)}
+                          variant={statusBadgeVariant(effectiveStatus)}
+                        />
+                      </td>
+                      <td>
+                        {canManage ? (
                           <button
                             type="button"
-                            className="btn-action"
-                            onClick={() => copyToClipboard(inv.code!)}
-                            title="Copy invite code"
-                            style={{ padding: '2px 6px', fontSize: '0.75rem' }}
+                            className="btn-action btn-danger"
+                            onClick={() => handleRevoke(inv)}
+                            disabled={revokingId === inv.id}
                           >
-                            📋
+                            {revokingId === inv.id ? 'Revoking...' : 'Revoke'}
                           </button>
-                          <button
-                            type="button"
-                            className="btn-action btn-success"
-                            onClick={() => copyInviteLink(inv.code!)}
-                            title="Copy ready-to-click invite link"
-                            style={{ padding: '2px 6px', fontSize: '0.75rem' }}
-                          >
-                            🔗
-                          </button>
-                        </div>
-                      ) : (
-                        <span style={{ color: '#71717a' }}>—</span>
-                      )}
-                    </td>
-                    <td>{inv.invitedBy}</td>
-                    <td>{inv.createdAt}</td>
-                    <td>
-                      <Badge label="Pending Approval" variant="warning" />
-                    </td>
-                    <td>
-                      <div className="action-buttons-group">
-                        <button
-                          className="btn-action btn-success"
-                          onClick={() => handleApprove(inv.id, inv.email)}
-                        >
-                          {authMode === 'supabase' ? '✓ Approve' : '✓ Approve (Demo)'}
-                        </button>
-                        <button
-                          className="btn-action btn-danger"
-                          onClick={() => handleReject(inv.id, inv.email)}
-                        >
-                          {authMode === 'supabase' ? '✕ Reject' : '✕ Reject (Demo)'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        ) : (
+                          <span className="self-action-note">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
-      </div>
-
-      {/* Past / Processed Invitations */}
-      <div className="admin-card">
-        <div className="card-title-row">
-          <h3>Past Invitation Audit Log ({pastInvites.length})</h3>
-        </div>
-        <div className="table-responsive">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Email</th>
-                <th>Invited By</th>
-                <th>Status</th>
-                <th>Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pastInvites.map((inv) => (
-                <tr key={inv.id}>
-                  <td>{inv.email}</td>
-                  <td>{inv.invitedBy}</td>
-                  <td>
-                    <Badge
-                      label={inv.status.toUpperCase()}
-                      variant={inv.status === 'approved' ? 'success' : 'danger'}
-                    />
-                  </td>
-                  <td>{inv.createdAt}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </div>
     </div>
   );

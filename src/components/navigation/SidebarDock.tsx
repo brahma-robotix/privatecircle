@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { ViewType } from '../../types';
+import { Avatar } from '../common/Avatar';
 
 interface NavItem {
   id: ViewType;
@@ -21,7 +22,7 @@ export const SidebarDock: React.FC = () => {
 
   if (!currentUser) return null;
 
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = currentUser.role === 'admin' && currentUser.status === 'active';
 
   const navItems: NavItem[] = [
     { id: 'home', label: 'Home', icon: '🏠' },
@@ -95,12 +96,12 @@ export const SidebarDock: React.FC = () => {
           onClick={() => setCurrentView('settings')}
           title={`Signed in as ${currentUser.name}`}
         >
-          <div
+          <Avatar
+            name={currentUser.name}
+            avatarBg={currentUser.avatarBg}
+            avatarUrl={currentUser.avatarUrl}
             className="dock-avatar"
-            style={{ backgroundColor: currentUser.avatarBg }}
-          >
-            {currentUser.name.charAt(0)}
-          </div>
+          />
           <span className="dock-user-status-dot" />
         </button>
       </div>

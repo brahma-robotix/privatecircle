@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { Badge } from '../common/Badge';
+import { ProfileAvatarEditor } from './ProfileAvatarEditor';
 
 interface ProfileModalProps {
   onClose: () => void;
@@ -38,12 +39,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ onClose }) => {
 
         <div className="modal-body">
           <div className="profile-identity">
-            <div
-              className="profile-large-avatar"
-              style={{ backgroundColor: currentUser.avatarBg }}
-            >
-              {currentUser.name.charAt(0)}
-            </div>
+            <ProfileAvatarEditor previewClassName="profile-large-avatar" compact />
             <div className="profile-info">
               <h4>{currentUser.name}</h4>
               <span className="profile-email">{currentUser.email}</span>

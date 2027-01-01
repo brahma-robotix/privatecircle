@@ -18,6 +18,15 @@ This change is a security patch proposal. It is not active in the hosted Supabas
 - Prevents Supabase-mode demo login and stops persisting Supabase-mode conversations/private state in localStorage.
 - Uses cryptographically secure random invitation codes.
 
+## Live Database Sync (Supersedes Legacy Invite & Admin RPC Names in `15-security-hardening.sql`)
+
+`supabase/chunks/15-security-hardening.sql` is preserved in migration history, but the live Supabase database has since moved to a hardened invitation and profile-access implementation:
+
+- **Member invitations**: Generated server-side by `public.create_member_invitation_token(p_email text)` and redeemed atomically inside `public.handle_new_user()` via `raw_user_meta_data->>'privatecircle_invite_token'`. The legacy `public.verify_invitation_code` RPC and `invite_code` signup metadata are obsolete and removed from the frontend.
+- **Admin role/status updates**: Performed via `public.admin_set_profile_access(p_user_id uuid, p_role text, p_status text)` (instead of `admin_update_profile_access`).
+- **Missing directory views sync**: Do **not** overwrite the live invitation trigger or RPCs with legacy `15-security-hardening.sql` blocks. Instead, review and apply `supabase/chunks/17-sync-live-views-and-invitations.sql` to create `public.is_active_user()`, connection-scoped `public.circle_directory` (self + approved `couple_connections` / mutual `partner_id` only), `public.admin_directory`, and consent-filtered `public.shared_locations` without exposing raw `public.profiles` rows.
+- **Trusted contacts & bidirectional blocking proposal**: The existing schema lacks `trusted_contacts` and `user_blocks` tables; review `supabase/chunks/18-proposed-trusted-contacts-and-blocks.sql` separately to enable accepted trusted contacts and mutual block enforcement.
+
 ## Apply safely
 
 1. Back up the database and test this patch in a separate Supabase project first.

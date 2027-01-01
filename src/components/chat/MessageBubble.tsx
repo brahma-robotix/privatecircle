@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Message, User } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { Avatar } from '../common/Avatar';
 
 interface MessageBubbleProps {
   message: Message;
@@ -30,7 +31,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(message.text);
 
-  const senderInitial = sender ? sender.name.charAt(0) : '?';
   const senderColor = sender ? sender.avatarBg : '#6b7280';
   const senderDisplayName = sender ? sender.name : 'Unknown User';
 
@@ -55,12 +55,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   return (
     <div className={`message-row ${isMine ? 'mine' : 'theirs'}`}>
       {!isMine && (
-        <div
-          className="message-avatar"
-          style={{ backgroundColor: senderColor }}
-          title={senderDisplayName}
-        >
-          {senderInitial}
+        <div title={senderDisplayName}>
+          <Avatar
+            name={senderDisplayName}
+            avatarBg={senderColor}
+            avatarUrl={sender?.avatarUrl}
+            className="message-avatar"
+          />
         </div>
       )}
 

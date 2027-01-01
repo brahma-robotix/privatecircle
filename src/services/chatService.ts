@@ -1,6 +1,7 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { MediaStorageService } from './mediaStorageService';
-import { Conversation, Message, Attachment, MessageReplyPreview } from '../types';
+import { AvatarService } from './avatarService';
+import { Conversation, Message, Attachment, MessageReplyPreview, User } from '../types';
 import { RealtimeChannel } from '@supabase/supabase-js';
 
 export interface ChatServiceCallbacks {
@@ -8,6 +9,37 @@ export interface ChatServiceCallbacks {
   onMessageUpdate?: (message: Message) => void;
   onMessageDelete?: (messageId: string) => void;
   onReactionChange?: () => void;
+}
+
+export interface DirectConversationResult {
+  conversationId: string | null;
+  error: string | null;
+}
+
+export function formatChatError(error: any, fallback = 'Unable to complete chat action.'): string {
+  if (!error) return fallback;
+  const raw = typeof error === 'string' ? error : error.message || '';
+  const code = typeof error === 'object' && error?.code ? String(error.code) : '';
+  const lower = raw.toLowerCase();
+
+  if (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    lower.includes('could not find the function') ||
+    lower.includes('does not exist')
+  ) {
+    return 'Direct messaging database migration (20-chat-direct-messaging-and-privacy.sql) has not been applied to Supabase yet.';
+  }
+  if (code === '42501' || lower.includes('permission denied') || lower.includes('not authorized')) {
+    return raw || 'You are not authorized to perform this conversation action.';
+  }
+  if (lower.includes('blocked')) {
+    return 'Messaging is unavailable because this user relationship is blocked.';
+  }
+  if (lower.includes('no administrator')) {
+    return 'No active administrator is currently available to message.';
+  }
+  return raw || fallback;
 }
 
 const isDirectMediaUrl = (value: string): boolean =>
@@ -43,13 +75,138 @@ async function resolveAttachmentRows(
 
 export const ChatService = {
   /**
-   * Fetch conversations the user is a participant in.
-   * If none exist in the database yet, automatically bootstraps the circle conversations.
+   * Fetch safe display metadata strictly for users who already share a conversation with caller.
+   * Never exposes emails, locations, or unrelated profiles.
    */
-  async fetchConversations(userId: string): Promise<{ conversations: Conversation[]; error: string | null }> {
+  async fetchConversationPeers(): Promise<{ peers: User[]; error: string | null }> {
     const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
-      return { conversations: [], error: 'Supabase client is not configured' };
+      return { peers: [], error: 'Supabase client is not configured' };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('list_my_conversation_peers');
+      if (error) {
+        return { peers: [], error: formatChatError(error, 'Failed to load conversation peers.') };
+      }
+
+      const uniqueById = new Map<string, User>();
+      (Array.isArray(data) ? data : []).forEach((row: Record<string, any>) => {
+        if (!row?.user_id || uniqueById.has(row.user_id)) return;
+        uniqueById.set(row.user_id, {
+          id: row.user_id,
+          name: row.name || 'Circle Member',
+          email: '',
+          role: row.role === 'admin' ? 'admin' : 'member',
+          status: row.status === 'suspended' ? 'suspended' : 'active',
+          avatarBg: row.avatar_bg || '#6366f1',
+          avatarPath: row.avatar_url || undefined,
+          avatarUrl: undefined,
+        });
+      });
+
+      const hydrated = await AvatarService.hydrateUserAvatars(Array.from(uniqueById.values()));
+      return { peers: hydrated, error: null };
+    } catch (err: any) {
+      return { peers: [], error: formatChatError(err, 'Failed to load conversation peers.') };
+    }
+  },
+
+  /**
+   * Start or open a private 1:1 direct conversation with an approved trusted contact,
+   * connected partner, or administrator. Deduplicated server-side.
+   */
+  async startDirectConversation(targetUserId: string): Promise<DirectConversationResult> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { conversationId: null, error: 'Supabase client is not configured' };
+    }
+    if (!targetUserId) {
+      return { conversationId: null, error: 'Recipient is required.' };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('start_direct_conversation', {
+        p_target_user_id: targetUserId,
+      });
+      if (error) {
+        return { conversationId: null, error: formatChatError(error, 'Failed to start conversation.') };
+      }
+      const conversationId = typeof data === 'string' && data.trim() ? data.trim() : null;
+      if (!conversationId) {
+        return { conversationId: null, error: 'No conversation ID was returned by the server.' };
+      }
+      return { conversationId, error: null };
+    } catch (err: any) {
+      return { conversationId: null, error: formatChatError(err, 'Failed to start conversation.') };
+    }
+  },
+
+  /**
+   * Start or open a private 1:1 direct conversation with the active circle administrator
+   * without exposing the admin directory to members.
+   */
+  async startAdminConversation(): Promise<DirectConversationResult> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { conversationId: null, error: 'Supabase client is not configured' };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('start_admin_conversation');
+      if (error) {
+        return { conversationId: null, error: formatChatError(error, 'Failed to message admin.') };
+      }
+      const conversationId = typeof data === 'string' && data.trim() ? data.trim() : null;
+      if (!conversationId) {
+        return { conversationId: null, error: 'No conversation ID was returned by the server.' };
+      }
+      return { conversationId, error: null };
+    } catch (err: any) {
+      return { conversationId: null, error: formatChatError(err, 'Failed to message admin.') };
+    }
+  },
+
+  /**
+   * Admin-only RPC to start or open a private 1:1 direct conversation with an active member.
+   * Admin becomes a participant only in this conversation; never grants access to other chats.
+   */
+  async adminCreateDirectConversation(targetUserId: string): Promise<DirectConversationResult> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { conversationId: null, error: 'Supabase client is not configured' };
+    }
+    if (!targetUserId) {
+      return { conversationId: null, error: 'Member ID is required.' };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('admin_create_direct_conversation', {
+        p_target_user_id: targetUserId,
+      });
+      if (error) {
+        return { conversationId: null, error: formatChatError(error, 'Failed to start member chat.') };
+      }
+      const conversationId = typeof data === 'string' && data.trim() ? data.trim() : null;
+      if (!conversationId) {
+        return { conversationId: null, error: 'No conversation ID was returned by the server.' };
+      }
+      return { conversationId, error: null };
+    } catch (err: any) {
+      return { conversationId: null, error: formatChatError(err, 'Failed to start member chat.') };
+    }
+  },
+
+  /**
+   * Fetch conversations the user is a participant in, along with safe peer metadata.
+   * Never enumerates profiles or auto-creates conversations as a side effect.
+   */
+  async fetchConversations(
+    userId: string
+  ): Promise<{ conversations: Conversation[]; peers: User[]; error: string | null }> {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase) {
+      return { conversations: [], peers: [], error: 'Supabase client is not configured' };
     }
 
     try {
@@ -60,43 +217,33 @@ export const ChatService = {
         .eq('user_id', userId);
 
       if (partError) {
-        return { conversations: [], error: partError.message };
+        return { conversations: [], peers: [], error: partError.message };
       }
 
-      let convIds = (participations || []).map((p) => p.conversation_id);
-
-      // If user has no conversations yet, bootstrap default group & direct conversations
-      if (convIds.length === 0) {
-        await this.bootstrapDefaultConversations(userId);
-
-        const { data: retryParts } = await supabase
-          .from('conversation_participants')
-          .select('conversation_id')
-          .eq('user_id', userId);
-
-        convIds = (retryParts || []).map((p) => p.conversation_id);
-      }
+      const convIds = (participations || []).map((p) => p.conversation_id);
 
       if (convIds.length === 0) {
-        return { conversations: [], error: null };
+        return { conversations: [], peers: [], error: null };
       }
 
-      // 2. Fetch conversation details
-      const { data: convData, error: convError } = await supabase
-        .from('conversations')
-        .select('*')
-        .in('id', convIds)
-        .order('updated_at', { ascending: false });
+      // 2. Fetch conversation details, participant rows (filtered by conversation_id), and safe peer info
+      const [{ data: convData, error: convError }, { data: allParticipants }, peerResult] =
+        await Promise.all([
+          supabase
+            .from('conversations')
+            .select('*')
+            .in('id', convIds)
+            .order('updated_at', { ascending: false }),
+          supabase
+            .from('conversation_participants')
+            .select('conversation_id, user_id')
+            .in('conversation_id', convIds),
+          this.fetchConversationPeers(),
+        ]);
 
       if (convError) {
-        return { conversations: [], error: convError.message };
+        return { conversations: [], peers: [], error: convError.message };
       }
-
-      // 3. Fetch all participants for these conversations
-      const { data: allParticipants } = await supabase
-        .from('conversation_participants')
-        .select('conversation_id, user_id')
-        .in('conversation_id', convIds);
 
       const participantMap: Record<string, string[]> = {};
       (allParticipants || []).forEach((p) => {
@@ -119,22 +266,22 @@ export const ChatService = {
         avatarBg: c.type === 'group' ? '#4f46e5' : '#e11d48',
       }));
 
-      return { conversations, error: null };
+      return { conversations, peers: peerResult.peers, error: null };
     } catch (err: any) {
-      return { conversations: [], error: err.message || 'Failed to fetch conversations' };
+      return { conversations: [], peers: [], error: err.message || 'Failed to fetch conversations' };
     }
   },
 
   /**
-   * Bootstraps the default "Our Inner Circle" group conversation for the circle
+   * Legacy safe bootstrap helper: inspects only connection-authorized circle_directory peers.
+   * Does not enumerate public.profiles or create direct conversations via client INSERTs.
    */
   async bootstrapDefaultConversations(userId: string): Promise<void> {
     const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) return;
 
     try {
-      // Locate the canonical circle by its database-controlled flag, not its display name.
-      const { data: existingGroup } = await supabase
+      await supabase
         .from('conversations')
         .select('id')
         .eq('type', 'group')
@@ -142,109 +289,14 @@ export const ChatService = {
         .limit(1)
         .maybeSingle();
 
-      let groupConvId = existingGroup?.id;
-
-      if (!groupConvId) {
-        // Create circle group
-        const { data: newGroup } = await supabase
-          .from('conversations')
-          .insert({
-            type: 'group',
-            is_circle: true,
-            name: 'Our Inner Circle',
-            description: 'Private trusted circle chat for updates, photos, and group moments',
-            created_by: userId,
-            last_message: 'Welcome to PrivateCircle! Messages here are private and encrypted in transit.',
-            last_message_timestamp: new Date().toISOString(),
-          })
-          .select('id')
-          .single();
-
-        groupConvId = newGroup?.id;
-      }
-
-      if (groupConvId) {
-        // Avoid an upsert that would require broad UPDATE rights on membership rows.
-        const { data: membership } = await supabase
-          .from('conversation_participants')
-          .select('user_id')
-          .eq('conversation_id', groupConvId)
-          .eq('user_id', userId)
-          .maybeSingle();
-
-        if (!membership) {
-          await supabase
-            .from('conversation_participants')
-            .insert({
-              conversation_id: groupConvId,
-              user_id: userId,
-              role: 'member',
-            });
-        }
-      }
-
-      // Also fetch other profiles to establish direct conversation with circle partner if available
-      const { data: otherProfiles } = await supabase
+      // Strictly query connection-authorized circle_directory (never raw public.profiles)
+      await supabase
         .from('circle_directory')
         .select('id, name')
         .neq('id', userId)
-        .limit(5);
-
-      if (otherProfiles && otherProfiles.length > 0) {
-        for (const other of otherProfiles) {
-          const { data: sharedParts } = await supabase
-            .from('conversation_participants')
-            .select('conversation_id')
-            .eq('user_id', userId);
-
-          const userConvIds = (sharedParts || []).map((p) => p.conversation_id);
-          let directExists = false;
-
-          if (userConvIds.length > 0) {
-            const { data: partnerInSame } = await supabase
-              .from('conversation_participants')
-              .select('conversation_id')
-              .eq('user_id', other.id)
-              .in('conversation_id', userConvIds);
-
-            if (partnerInSame && partnerInSame.length > 0) {
-              const { data: directCheck } = await supabase
-                .from('conversations')
-                .select('id')
-                .in('id', partnerInSame.map(p => p.conversation_id))
-                .eq('type', 'direct')
-                .limit(1);
-
-              if (directCheck && directCheck.length > 0) {
-                directExists = true;
-              }
-            }
-          }
-
-          if (!directExists) {
-            const { data: directConv } = await supabase
-              .from('conversations')
-              .insert({
-                type: 'direct',
-                name: other.name || 'Partner',
-                created_by: userId,
-                last_message: 'Connected in PrivateCircle.',
-                last_message_timestamp: new Date().toISOString(),
-              })
-              .select('id')
-              .single();
-
-            if (directConv?.id) {
-              await supabase.from('conversation_participants').insert([
-                { conversation_id: directConv.id, user_id: userId, role: 'member' },
-                { conversation_id: directConv.id, user_id: other.id, role: 'member' },
-              ]);
-            }
-          }
-        }
-      }
+        .limit(20);
     } catch (e) {
-      console.warn('[ChatService] Bootstrap error:', e);
+      console.warn('[ChatService] Bootstrap check skipped:', e);
     }
   },
 
@@ -394,21 +446,26 @@ export const ChatService = {
         }
       }
 
-      // 3. Update conversation last_message preview
+      // 3. Best-effort conversation preview update (migration 20 handles this via DB trigger
+      //    so clients no longer need direct UPDATE rights on public.conversations).
       const previewText =
         text.trim() ||
         (attachments && attachments.length > 0
           ? `[Attached ${attachments[0].type}]`
           : 'New message');
 
-      await supabase
-        .from('conversations')
-        .update({
-          last_message: previewText,
-          last_message_timestamp: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', conversationId);
+      try {
+        await supabase
+          .from('conversations')
+          .update({
+            last_message: previewText,
+            last_message_timestamp: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', conversationId);
+      } catch {
+        // Trigger updates preview automatically once migration 20 is applied.
+      }
 
       const message: Message = {
         id: newMsg.id,
@@ -674,7 +731,10 @@ export const ChatService = {
           role: 'member',
         });
 
-      return { success: !error, error: error?.message || null };
+      return {
+        success: !error,
+        error: error ? formatChatError(error, 'Failed to add member to group.') : null,
+      };
     } catch (err: any) {
       return { success: false, error: err.message || 'Failed to add member to group' };
     }

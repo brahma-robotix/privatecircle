@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { formatAuthError, mapProfileToUser, AuthService } from './authService';
+import {
+  formatAuthError,
+  formatSignUpError,
+  mapProfileToUser,
+  validateNewPasswordPair,
+  isPasswordRecoveryUrl,
+  extractAuthCallbackError,
+  AuthService,
+} from './authService';
 import * as supabaseClientModule from './supabaseClient';
 
 describe('AuthService unit tests', () => {
@@ -32,9 +40,46 @@ describe('AuthService unit tests', () => {
       expect(formatAuthError(err)).toContain('Too many login attempts');
     });
 
+    it('keeps OTP expiration and password recovery errors separate from invitation redemption errors', () => {
+      const otpExpired = formatAuthError({ code: 'otp_expired', message: 'Token has expired or is invalid' });
+      expect(otpExpired).toContain('verification code or email link');
+      expect(otpExpired.toLowerCase()).not.toContain('invitation');
+
+      const resetLinkExpired = formatAuthError({ message: 'Email link is invalid or has expired' });
+      expect(resetLinkExpired).toContain('verification code or email link');
+      expect(resetLinkExpired.toLowerCase()).not.toContain('invitation');
+
+      const samePasswordErr = formatAuthError({ message: 'New password should be different from the old password' });
+      expect(samePasswordErr).toContain('different from your current password');
+      expect(samePasswordErr.toLowerCase()).not.toContain('invitation');
+    });
+
     it('handles unexpected or fallback error gracefully', () => {
       expect(formatAuthError(null)).toBe('An unexpected error occurred.');
       expect(formatAuthError('Custom custom error')).toBe('Custom custom error');
+    });
+  });
+
+  describe('formatSignUpError', () => {
+    it('keeps OTP expiration during signup separate from invitation expiration', () => {
+      const otpErr = formatSignUpError({ code: 'otp_expired', message: 'One-time OTP has expired' });
+      expect(otpErr).toContain('verification code or email confirmation link');
+      expect(otpErr.toLowerCase()).not.toContain('invitation');
+    });
+
+    it('handles combined, specific, generic trigger, and unrelated database errors cleanly', () => {
+      expect(formatSignUpError({ message: 'Invalid, expired, or already used invitation token' })).toContain(
+        'may be invalid, expired, revoked, or already used'
+      );
+      expect(formatSignUpError({ message: 'Invitation token has been revoked' })).toContain(
+        'revoked by an administrator'
+      );
+      expect(formatSignUpError({ message: 'Database error saving new user' })).toContain(
+        'rejected by invitation verification'
+      );
+      expect(formatSignUpError({ message: 'null value in column "bio" violates not-null constraint' })).toBe(
+        'null value in column "bio" violates not-null constraint'
+      );
     });
   });
 
@@ -85,11 +130,14 @@ describe('AuthService unit tests', () => {
       expect('session' in result).toBe(true);
     });
 
-    it('rejects empty invitation code when database has users', async () => {
-      const res = await AuthService.verifyInvitationCode('', 'test@example.com');
-      // In mock/test fallback or real DB, empty code check returns structured result
-      expect(typeof res.valid).toBe('boolean');
-      expect('error' in res).toBe(true);
+    it('does not expose verifyInvitationCode RPC wrapper and rejects missing signup token', async () => {
+      expect('verifyInvitationCode' in AuthService).toBe(false);
+      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({ auth: { signUp: vi.fn() } } as any);
+
+      const res = await AuthService.signUp('test@example.com', 'Password123!', 'Test User', '');
+      expect(res.user).toBeNull();
+      expect(res.error).toContain('invitation token is required');
     });
 
     it('supports modular OAuth sign in interface for Google and Facebook', async () => {
@@ -151,6 +199,44 @@ describe('AuthService unit tests', () => {
         bio: 'Long distance ❤️',
         avatar_bg: '#ec4899',
       });
+    });
+
+    it('validates new password pairs, recovery callback URLs, and updatePassword API', async () => {
+      expect(validateNewPasswordPair('12345', '12345')).toContain('at least 6 characters');
+      expect(validateNewPasswordPair('Secret123', 'Mismatch123')).toContain('do not match');
+      expect(validateNewPasswordPair('Secret123', 'Secret123')).toBeNull();
+
+      expect(isPasswordRecoveryUrl('#access_token=abc&type=recovery', '')).toBe(true);
+      expect(isPasswordRecoveryUrl('', '?type=recovery')).toBe(true);
+      expect(isPasswordRecoveryUrl('#access_token=abc', '?tab=signin')).toBe(false);
+
+      const urlErr = extractAuthCallbackError(
+        '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired',
+        ''
+      );
+      expect(urlErr).toContain('verification code or email link');
+      expect(urlErr?.toLowerCase()).not.toContain('invitation');
+
+      const updateUser = vi
+        .fn()
+        .mockResolvedValueOnce({ data: { user: { id: 'u1' } }, error: null })
+        .mockResolvedValueOnce({ data: { user: null }, error: { message: 'New password should be different from the old password' } });
+      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({
+        auth: { updateUser },
+      } as any);
+
+      const shortRes = await AuthService.updatePassword('123');
+      expect(shortRes.success).toBe(false);
+      expect(updateUser).not.toHaveBeenCalled();
+
+      const okRes = await AuthService.updatePassword('NewStrongPass!1');
+      expect(okRes).toEqual({ success: true, error: null });
+      expect(updateUser).toHaveBeenCalledWith({ password: 'NewStrongPass!1' });
+
+      const sameRes = await AuthService.updatePassword('NewStrongPass!1');
+      expect(sameRes.success).toBe(false);
+      expect(sameRes.error).toContain('different from your current password');
     });
   });
 });

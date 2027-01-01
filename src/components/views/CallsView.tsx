@@ -2,6 +2,7 @@ import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { resolvePartnerContext } from '../../services/distanceService';
 import { Badge } from '../common/Badge';
+import { Avatar } from '../common/Avatar';
 
 export const CallsView: React.FC = () => {
   const { callLogs, users, conversations, currentUser, authMode, startCall } = useApp();
@@ -45,12 +46,12 @@ export const CallsView: React.FC = () => {
       {/* Quick Call Hero Card */}
       <div className="quick-call-card">
         <div className="quick-call-partner-info">
-          <div
+          <Avatar
+            name={partner?.name || currentUser.name}
+            avatarBg={partner?.avatarBg || '#ec4899'}
+            avatarUrl={partner?.avatarUrl}
             className="partner-call-avatar"
-            style={{ backgroundColor: partner?.avatarBg || '#ec4899' }}
-          >
-            {(partner?.name || currentUser.name).charAt(0)}
-          </div>
+          />
           <div>
             <h3>{partner ? `Call ${partner.name}` : 'Invite Partner to Call'}</h3>
             <p className="call-partner-meta">

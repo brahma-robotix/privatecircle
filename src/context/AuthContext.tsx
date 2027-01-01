@@ -16,20 +16,35 @@ import {
 } from '../data/mockData';
 import { INITIAL_DEVICE_SESSIONS } from '../services/deviceSessionService';
 import { PrivacyService } from '../services/privacyService';
-import { AuthService, mapProfileToUser } from '../services/authService';
-import { AdminService } from '../services/adminService';
+import {
+  AuthService,
+  extractAuthCallbackError,
+  isPasswordRecoveryUrl,
+  mapProfileToUser,
+} from '../services/authService';
+import { AdminService, maskInvitationToken } from '../services/adminService';
 import { CircleDataService, isUuid } from '../services/circleDataService';
-import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
+import { fetchCircleDirectoryForUser, mergeSelfIntoDirectory } from '../services/directoryService';
+import { AvatarService } from '../services/avatarService';
+import {
+  getSupabaseClient,
+  INITIAL_AUTH_CALLBACK,
+  isSupabaseConfigured,
+} from '../services/supabaseClient';
 import { ProviderBootstrapProps } from './contextConfig';
 
 export interface AuthContextValue {
   currentUser: User | null;
   users: User[];
+  adminUsers: User[];
   invitations: Invitation[];
   locationAuditLog: LocationAuditRecord[];
   deviceSessions: UserDeviceSession[];
   privacySettings: PrivacySettings;
   isAuthChecking: boolean;
+  isPasswordRecovery: boolean;
+  authCallbackError: string | null;
+  clearAuthCallbackError: () => void;
   authMode: 'supabase' | 'mock';
   isCloudOnly: boolean;
   currentUserId: string | null;
@@ -39,24 +54,23 @@ export interface AuthContextValue {
     email: string,
     password: string,
     name: string,
-    inviteCode?: string
+    invitationToken?: string
   ) => Promise<{ error: string | null }>;
   supabaseSignInWithOAuth: (
     provider: 'google' | 'facebook'
   ) => Promise<{ url?: string; error: string | null }>;
-  verifyInvitationCode: (
-    code: string,
-    email?: string
-  ) => Promise<{ valid: boolean; isBootstrapAdmin?: boolean; error: string | null }>;
   supabaseSignOut: () => Promise<void>;
   supabaseResetPassword: (email: string) => Promise<{ success: boolean; error: string | null }>;
+  supabaseUpdatePassword: (newPassword: string) => Promise<{ success: boolean; error: string | null }>;
+  cancelPasswordRecovery: () => Promise<void>;
   login: (userId: string) => void;
   logout: () => void;
   refreshCircleDirectory: () => Promise<void>;
   refreshAdminData: () => Promise<void>;
   approveInvitation: (id: string) => Promise<{ success: boolean; error: string | null }>;
   rejectInvitation: (id: string) => Promise<{ success: boolean; error: string | null }>;
-  createInvitationCode: (email: string) => Promise<{ invitation: Invitation | null; error: string | null }>;
+  revokeInvitation: (id: string) => Promise<{ success: boolean; error: string | null }>;
+  createInvitationCode: (email?: string) => Promise<{ invitation: Invitation | null; token?: string | null; error: string | null }>;
   toggleSuspendMember: (userId: string) => Promise<{ success: boolean; error: string | null }>;
   removeMember: (userId: string) => void;
   updateLocationSettings: (settings: Partial<UserLocationSettings>) => void;
@@ -72,6 +86,8 @@ export interface AuthContextValue {
   revokeAllLocationPermissions: () => void;
   requestAccountDeletion: () => void;
   updateUserProfile: (profile: Partial<User>) => void;
+  uploadProfileAvatar: (file: File) => Promise<{ error: string | null }>;
+  removeProfileAvatar: () => Promise<{ error: string | null }>;
   terminateDeviceSession: (sessionId: string) => void;
   terminateAllOtherSessions: () => void;
   resetAuthMockState: () => void;
@@ -88,6 +104,9 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
   const [users, setUsers] = useState<User[]>(
     useSupabaseState ? [] : saved?.users || INITIAL_USERS
   );
+  const [adminUsers, setAdminUsers] = useState<User[]>(
+    useSupabaseState ? [] : saved?.users || INITIAL_USERS
+  );
   const [invitations, setInvitations] = useState<Invitation[]>(
     useSupabaseState ? [] : saved?.invitations || INITIAL_INVITATIONS
   );
@@ -97,7 +116,26 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
   const [deviceSessions, setDeviceSessions] = useState<UserDeviceSession[]>(
     useSupabaseState ? [] : saved?.deviceSessions || INITIAL_DEVICE_SESSIONS
   );
+  const initialHash =
+    typeof window !== 'undefined'
+      ? INITIAL_AUTH_CALLBACK.hash || window.location.hash
+      : '';
+  const initialSearch =
+    typeof window !== 'undefined'
+      ? INITIAL_AUTH_CALLBACK.search || window.location.search
+      : '';
+  const initialRecovery = Boolean(
+    useSupabaseState &&
+      !isTestEnv &&
+      isPasswordRecoveryUrl(initialHash, initialSearch)
+  );
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(!isTestEnv);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(initialRecovery);
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(() =>
+    useSupabaseState && !isTestEnv
+      ? extractAuthCallbackError(initialHash, initialSearch)
+      : null
+  );
   const [authMode, setAuthModeState] = useState<'supabase' | 'mock'>(() =>
     useSupabaseState ? 'supabase' : saved?.authMode || 'mock'
   );
@@ -110,6 +148,13 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
   const [currentUserId, setCurrentUserId] = useState<string | null>(
     useSupabaseState ? null : saved?.currentUserId || 'user-admin'
   );
+
+  const isPasswordRecoveryRef = useRef<boolean>(initialRecovery);
+  const setPasswordRecoveryActive = (active: boolean) => {
+    isPasswordRecoveryRef.current = active;
+    setIsPasswordRecovery(active);
+  };
+  const clearAuthCallbackError = () => setAuthCallbackError(null);
 
   const supabaseUserRef = useRef<User | null>(supabaseUser);
   useEffect(() => {
@@ -128,37 +173,24 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
       setSupabaseUser((prev) => (prev ? updater(prev) : prev));
     }
     setUsers((prev) => prev.map((u) => (u.id === activeId ? updater(u) : u)));
-  };
-
-  const mergeSelfIntoDirectory = (directoryUsers: User[], selfUser: User | null): User[] => {
-    if (!selfUser) return directoryUsers;
-    const hasSelf = directoryUsers.some((u) => u.id === selfUser.id);
-    const merged = directoryUsers.map((u) =>
-      u.id === selfUser.id
-        ? {
-            ...u,
-            email: selfUser.email || u.email,
-            role: selfUser.role,
-            status: selfUser.status,
-            partnerId: selfUser.partnerId ?? u.partnerId,
-            relationshipStartDate: selfUser.relationshipStartDate ?? u.relationshipStartDate,
-            locationSettings: selfUser.locationSettings ?? u.locationSettings,
-            privacySettings: selfUser.privacySettings ?? u.privacySettings,
-          }
-        : u
-    );
-    return hasSelf ? merged : [...merged, selfUser];
+    setAdminUsers((prev) => prev.map((u) => (u.id === activeId ? updater(u) : u)));
   };
 
   const clearAuthUserState = () => {
+    AvatarService.clearCache();
     setSupabaseUser(null);
+    setPasswordRecoveryActive(false);
+    setAuthCallbackError(null);
     if (useSupabaseState) {
       setUsers([]);
+      setAdminUsers([]);
       setInvitations([]);
       setLocationAuditLog([]);
       setDeviceSessions([]);
     } else {
-      setUsers(saved?.users || INITIAL_USERS);
+      const restoredUsers = saved?.users || INITIAL_USERS;
+      setUsers(restoredUsers);
+      setAdminUsers(restoredUsers);
       setInvitations(saved?.invitations || INITIAL_INVITATIONS);
       setLocationAuditLog(saved?.locationAuditLog || INITIAL_LOCATION_AUDIT_LOG);
       setDeviceSessions(saved?.deviceSessions || INITIAL_DEVICE_SESSIONS);
@@ -166,44 +198,7 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
   };
 
   const fetchDirectoryUsers = async (selfUser: User | null): Promise<User[]> => {
-    const supabase = getSupabaseClient();
-    if (!isSupabaseConfigured() || !supabase) return [];
-
-    try {
-      const [{ data: directory, error }, { data: sharedLocations }] = await Promise.all([
-        supabase
-          .from('circle_directory')
-          .select('id, name, avatar_bg, bio, created_at')
-          .order('created_at', { ascending: true }),
-        supabase.from('shared_locations').select('id, location_settings'),
-      ]);
-
-      if (error) {
-        console.warn('[AuthContext] Could not refresh safe circle directory:', error.message);
-        return [];
-      }
-
-      const sharedLocationById = new Map(
-        (sharedLocations || []).map((row) => [row.id, row.location_settings])
-      );
-      const safeUsers = (directory || []).map((row) =>
-        mapProfileToUser({
-          ...row,
-          email: '',
-          role: 'member',
-          status: 'active',
-          location_settings: sharedLocationById.get(row.id) || {
-            enabled: false,
-            audience: 'off',
-            duration: 'always',
-          },
-        })
-      );
-      return mergeSelfIntoDirectory(safeUsers, selfUser);
-    } catch (err) {
-      console.warn('[AuthContext] Circle directory refresh failed:', err);
-      return [];
-    }
+    return await fetchCircleDirectoryForUser(selfUser);
   };
 
   const refreshCircleDirectory = async (): Promise<void> => {
@@ -211,6 +206,12 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     if (mergedUsers.length > 0) {
       setUsers(mergedUsers);
     }
+  };
+
+  const hydrateMappedUserAvatar = async (user: User): Promise<User> => {
+    if (!user.avatarPath) return user;
+    const resolvedUrl = await AvatarService.resolveAvatarUrl(user.avatarPath);
+    return resolvedUrl ? { ...user, avatarUrl: resolvedUrl } : user;
   };
 
   // Bootstrap Supabase Session on App Mount
@@ -231,10 +232,14 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
               await AuthService.signOut();
               if (isMounted) clearAuthUserState();
             } else if (isMounted) {
-              setSupabaseUser(mapProfileToUser(profile));
+              const hydrated = await hydrateMappedUserAvatar(mapProfileToUser(profile));
+              if (!isMounted) return;
+              setSupabaseUser(hydrated);
               setAuthMode('supabase');
               void refreshCircleDirectory();
             }
+          } else if (isMounted) {
+            setPasswordRecoveryActive(false);
           }
         } catch (err) {
           console.warn('[AuthContext] Session bootstrap notice:', err);
@@ -253,6 +258,7 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
       if (event === 'SIGNED_OUT' || !session?.user) {
         if (isMounted) clearAuthUserState();
       } else if (
+        event === 'PASSWORD_RECOVERY' ||
         event === 'SIGNED_IN' ||
         event === 'TOKEN_REFRESHED' ||
         event === 'USER_UPDATED'
@@ -264,10 +270,21 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
             if (isMounted) clearAuthUserState();
             return;
           }
-          if (event === 'SIGNED_IN') clearAuthUserState();
-          setSupabaseUser(mapProfileToUser(profile));
+          if (event === 'SIGNED_IN' && !isPasswordRecoveryRef.current) {
+            clearAuthUserState();
+          }
+          if (event === 'PASSWORD_RECOVERY') {
+            setPasswordRecoveryActive(true);
+          }
+          const hydrated = await hydrateMappedUserAvatar(mapProfileToUser(profile));
+          if (!isMounted) return;
+          setSupabaseUser(hydrated);
           setAuthMode('supabase');
-          if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+          if (
+            event === 'PASSWORD_RECOVERY' ||
+            event === 'SIGNED_IN' ||
+            event === 'USER_UPDATED'
+          ) {
             void refreshCircleDirectory();
           }
         }
@@ -288,7 +305,7 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     const hydrateSecuritySlices = async () => {
       const dirUsers = await fetchDirectoryUsers(currentUser);
       if (!isMounted) return;
-      if (dirUsers.length > 0 && currentUser.role !== 'admin') {
+      if (dirUsers.length > 0) {
         setUsers(dirUsers);
       }
 
@@ -310,15 +327,16 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     };
   }, [authMode, currentUser?.id]);
 
-  // Sync admin directory & invitations when role is admin
+  // Sync admin directory & invitations separately from peer circle_directory
   const refreshAdminData = async () => {
-    if (authMode !== 'supabase') return;
+    const active = supabaseUserRef.current;
+    if (authMode !== 'supabase' || active?.role !== 'admin' || active?.status !== 'active') return;
     const [membersRes, invitesRes] = await Promise.all([
       AdminService.fetchCircleMembers(),
       AdminService.fetchInvitations(),
     ]);
     if (!membersRes.error && membersRes.users.length > 0) {
-      setUsers(mergeSelfIntoDirectory(membersRes.users, supabaseUserRef.current));
+      setAdminUsers(mergeSelfIntoDirectory(membersRes.users, supabaseUserRef.current));
     }
     if (!invitesRes.error) {
       setInvitations(invitesRes.invitations);
@@ -326,15 +344,23 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
   };
 
   useEffect(() => {
-    if (authMode !== 'supabase' || currentUser?.role !== 'admin' || isTestEnv) return;
+    if (
+      authMode !== 'supabase' ||
+      currentUser?.role !== 'admin' ||
+      currentUser?.status !== 'active' ||
+      isTestEnv
+    ) {
+      return;
+    }
     void refreshAdminData();
-  }, [authMode, currentUser?.role]);
+  }, [authMode, currentUser?.role, currentUser?.status]);
 
   const supabaseSignIn = async (email: string, password: string) => {
     const res = await AuthService.signIn(email, password);
     if (!res.error && res.user) {
       clearAuthUserState();
-      setSupabaseUser(res.user);
+      const hydrated = await hydrateMappedUserAvatar(res.user);
+      setSupabaseUser(hydrated);
       setAuthMode('supabase');
       void refreshCircleDirectory();
     }
@@ -345,9 +371,9 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     email: string,
     password: string,
     name: string,
-    inviteCode?: string
+    invitationToken?: string
   ) => {
-    const res = await AuthService.signUp(email, password, name, inviteCode);
+    const res = await AuthService.signUp(email, password, name, invitationToken);
     if (!res.error && res.user && res.session) {
       clearAuthUserState();
       setSupabaseUser(res.user);
@@ -361,10 +387,6 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     return await AuthService.signInWithOAuth(provider);
   };
 
-  const verifyInvitationCode = async (code: string, email?: string) => {
-    return await AuthService.verifyInvitationCode(code, email);
-  };
-
   const supabaseSignOut = async () => {
     await AuthService.signOut();
     clearAuthUserState();
@@ -372,6 +394,25 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
 
   const supabaseResetPassword = async (email: string) => {
     return await AuthService.resetPassword(email);
+  };
+
+  const supabaseUpdatePassword = async (newPassword: string) => {
+    const res = await AuthService.updatePassword(newPassword);
+    if (res.success) {
+      setPasswordRecoveryActive(false);
+      setAuthCallbackError(null);
+      if (typeof window !== 'undefined' && isPasswordRecoveryUrl(window.location.hash, window.location.search)) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    }
+    return res;
+  };
+
+  const cancelPasswordRecovery = async () => {
+    await supabaseSignOut();
+    if (typeof window !== 'undefined' && isPasswordRecoveryUrl(window.location.hash, window.location.search)) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
   };
 
   const login = (userId: string) => {
@@ -568,38 +609,98 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     return { success: true, error: null };
   };
 
-  const createInvitationCode = async (email: string) => {
-    if (authMode === 'supabase' && currentUser) {
-      const res = await AdminService.createInvitation(email, currentUser.id);
-      if (!res.error && res.invitation) {
-        setInvitations((prev) => [res.invitation!, ...prev]);
+  const revokeInvitation = async (id: string) => {
+    if (!currentUser || currentUser.role !== 'admin' || currentUser.status !== 'active') {
+      return {
+        success: false,
+        error: 'Unauthorized: only active circle administrators can revoke invitations.',
+      };
+    }
+
+    if (authMode === 'supabase') {
+      const res = await AdminService.revokeMemberInvitation(id);
+      if (res.success) {
+        const revokedAt = new Date().toLocaleString();
+        setInvitations((prev) =>
+          prev.map((inv) =>
+            inv.id === id ? { ...inv, status: 'revoked', revokedAt } : inv
+          )
+        );
       }
       return res;
     }
 
+    const revokedAt = new Date().toLocaleString();
+    setInvitations((prev) =>
+      prev.map((inv) =>
+        inv.id === id ? { ...inv, status: 'revoked', revokedAt } : inv
+      )
+    );
+    return { success: true, error: null };
+  };
+
+  const generateSecureMockToken = (): string => {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+    return `PRIV-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+  };
+
+  const createInvitationCode = async (_email?: string) => {
+    if (!currentUser || currentUser.role !== 'admin' || currentUser.status !== 'active') {
+      return {
+        invitation: null,
+        token: null,
+        error: 'Unauthorized: only active circle administrators can generate invitations.',
+      };
+    }
+
+    if (authMode === 'supabase') {
+      const res = await AdminService.createMemberInvitationLink();
+      if (!res.error && res.invitation) {
+        setInvitations((prev) => [res.invitation!, ...prev.filter((i) => i.id !== res.invitation!.id)]);
+      }
+      return {
+        invitation: res.invitation,
+        token: res.token,
+        error: res.error,
+      };
+    }
+
+    const now = new Date();
+    const expires = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+    const token = generateSecureMockToken();
     const newInv: Invitation = {
       id: `inv-${Date.now()}`,
-      email: email.trim(),
-      invitedBy: `${currentUser?.name || 'Admin'} (${currentUser?.email || ''})`,
+      invitedBy: `${currentUser.name || 'Admin'} (${currentUser.email || ''})`,
       status: 'pending',
-      createdAt: new Date().toLocaleString(),
-      code: `PRIV-${Math.floor(1000 + Math.random() * 9000)}-${email.substring(0, 3).toUpperCase()}`,
-      expiresAt: 'In 48 hours',
+      createdAt: now.toLocaleString(),
+      createdAtIso: now.toISOString(),
+      maskedToken: maskInvitationToken(token),
+      expiresAt: expires.toLocaleString(),
+      expiresAtIso: expires.toISOString(),
     };
     setInvitations((prev) => [newInv, ...prev]);
-    return { invitation: newInv, error: null };
+    return { invitation: newInv, token, error: null };
   };
 
   const toggleSuspendMember = async (userId: string) => {
-    const targetUser = users.find((u) => u.id === userId);
+    const targetUser = adminUsers.find((u) => u.id === userId) || users.find((u) => u.id === userId);
     const newStatus: UserStatus = targetUser?.status === 'active' ? 'suspended' : 'active';
 
     if (authMode === 'supabase') {
       const res = await AdminService.toggleUserSuspension(userId, newStatus);
       if (res.success) {
-        setUsers((prev) =>
+        setAdminUsers((prev) =>
           prev.map((u) => (u.id === userId ? { ...u, status: newStatus } : u))
         );
+        if (newStatus === 'suspended') {
+          setUsers((prev) => prev.filter((u) => u.id !== userId));
+        } else {
+          void refreshCircleDirectory();
+        }
       }
       return res;
     }
@@ -607,11 +708,15 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     setUsers((prev) =>
       prev.map((u) => (u.id === userId ? { ...u, status: newStatus } : u))
     );
+    setAdminUsers((prev) =>
+      prev.map((u) => (u.id === userId ? { ...u, status: newStatus } : u))
+    );
     return { success: true, error: null };
   };
 
   const removeMember = (userId: string) => {
     setUsers((prev) => prev.filter((u) => u.id !== userId));
+    setAdminUsers((prev) => prev.filter((u) => u.id !== userId));
   };
 
   const updateUserProfile = (profile: Partial<User>) => {
@@ -622,6 +727,63 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
         if (error) console.error('Failed to persist profile update:', error);
       });
     }
+  };
+
+  const uploadProfileAvatar = async (file: File): Promise<{ error: string | null }> => {
+    if (!currentUser) {
+      return { error: 'You must be signed in to upload a profile picture.' };
+    }
+    const previousPath = currentUser.avatarPath;
+    const uploadRes = await AvatarService.uploadAvatar(currentUser.id, file);
+    if (uploadRes.error || (!uploadRes.url && !uploadRes.path)) {
+      return { error: uploadRes.error || 'Failed to upload profile picture.' };
+    }
+
+    if (authMode === 'supabase' && isSupabaseConfigured()) {
+      const { error } = await AuthService.updateOwnProfile(currentUser.id, {
+        avatarPath: uploadRes.path || undefined,
+      });
+      if (error) {
+        if (uploadRes.path) {
+          await AvatarService.deleteAvatar(uploadRes.path);
+        }
+        return { error };
+      }
+      if (previousPath && previousPath !== uploadRes.path) {
+        void AvatarService.deleteAvatar(previousPath);
+      }
+    }
+
+    updateCurrentUserState((u) => ({
+      ...u,
+      avatarPath: uploadRes.path || undefined,
+      avatarUrl: uploadRes.url || u.avatarUrl,
+    }));
+    return { error: null };
+  };
+
+  const removeProfileAvatar = async (): Promise<{ error: string | null }> => {
+    if (!currentUser) {
+      return { error: 'You must be signed in to remove a profile picture.' };
+    }
+    const previousPath = currentUser.avatarPath;
+
+    if (authMode === 'supabase' && isSupabaseConfigured()) {
+      const { error } = await AuthService.updateOwnProfile(currentUser.id, {
+        avatarUrl: '',
+      });
+      if (error) return { error };
+      if (previousPath) {
+        void AvatarService.deleteAvatar(previousPath);
+      }
+    }
+
+    updateCurrentUserState((u) => ({
+      ...u,
+      avatarPath: undefined,
+      avatarUrl: undefined,
+    }));
+    return { error: null };
   };
 
   const terminateDeviceSession = (sessionId: string) => {
@@ -642,6 +804,7 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
 
   const resetAuthMockState = () => {
     setUsers(INITIAL_USERS);
+    setAdminUsers(INITIAL_USERS);
     setInvitations(INITIAL_INVITATIONS);
     setLocationAuditLog(INITIAL_LOCATION_AUDIT_LOG);
     setDeviceSessions(INITIAL_DEVICE_SESSIONS);
@@ -653,11 +816,15 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
       value={{
         currentUser,
         users,
+        adminUsers,
         invitations,
         locationAuditLog,
         deviceSessions,
         privacySettings,
         isAuthChecking,
+        isPasswordRecovery,
+        authCallbackError,
+        clearAuthCallbackError,
         authMode,
         isCloudOnly: useSupabaseState,
         currentUserId,
@@ -665,15 +832,17 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
         supabaseSignIn,
         supabaseSignUp,
         supabaseSignInWithOAuth,
-        verifyInvitationCode,
         supabaseSignOut,
         supabaseResetPassword,
+        supabaseUpdatePassword,
+        cancelPasswordRecovery,
         login,
         logout,
         refreshCircleDirectory,
         refreshAdminData,
         approveInvitation,
         rejectInvitation,
+        revokeInvitation,
         createInvitationCode,
         toggleSuspendMember,
         removeMember,
@@ -685,6 +854,8 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
         revokeAllLocationPermissions,
         requestAccountDeletion,
         updateUserProfile,
+        uploadProfileAvatar,
+        removeProfileAvatar,
         terminateDeviceSession,
         terminateAllOtherSessions,
         resetAuthMockState,

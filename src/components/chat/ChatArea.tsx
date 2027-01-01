@@ -6,18 +6,25 @@ import { MediaAttachmentModal } from './MediaAttachmentModal';
 import { VoiceNoteRecorder } from './VoiceNoteRecorder';
 import { LocationSettingsModal } from '../location/LocationSettingsModal';
 import { RelationshipDistancePanel } from './RelationshipDistancePanel';
+import { NewChatModal } from './NewChatModal';
 import { Badge } from '../common/Badge';
+import { Avatar } from '../common/Avatar';
 import { Attachment } from '../../types';
 
 export const ChatArea: React.FC = () => {
   const {
     currentUser,
     users,
+    adminUsers,
+    conversationPeers,
     conversations,
     messages,
     activeConversationId,
     authMode,
+    chatError,
+    clearChatError,
     setActiveConversationId,
+    startAdminConversation,
     sendMessage,
     startCall,
     setIsMobileSidebarOpen,
@@ -27,12 +34,23 @@ export const ChatArea: React.FC = () => {
 
   const [inputMessage, setInputMessage] = useState('');
   const [showGroupModal, setShowGroupModal] = useState(false);
+  const [showNewChatModal, setShowNewChatModal] = useState(false);
+  const [openingAdminChat, setOpeningAdminChat] = useState(false);
   const [showMediaModal, setShowMediaModal] = useState(false);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [isRecordingVoiceNote, setIsRecordingVoiceNote] = useState(false);
   const [isSearchingChat, setIsSearchingChat] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const lookupParticipant = (userId?: string) => {
+    if (!userId) return undefined;
+    return (
+      users.find((u) => u.id === userId) ||
+      adminUsers?.find((u) => u.id === userId) ||
+      conversationPeers?.find((u) => u.id === userId)
+    );
+  };
 
   const activeConversation = conversations.find(
     (c) => c.id === activeConversationId
@@ -44,11 +62,9 @@ export const ChatArea: React.FC = () => {
 
   const otherParticipant =
     activeConversation?.type === 'direct' && currentUser
-      ? users.find(
-          (u) =>
-            activeConversation.participantIds.includes(u.id) &&
-            u.id !== currentUser.id
-        )
+      ? lookupParticipant(
+          activeConversation.participantIds.find((id) => id !== currentUser.id)
+        ) || null
       : null;
 
   // Auto-scroll to bottom of messages
@@ -79,22 +95,63 @@ export const ChatArea: React.FC = () => {
     }
   };
 
+  const handleMessageAdminFromEmpty = async () => {
+    if (!startAdminConversation || openingAdminChat) return;
+    setOpeningAdminChat(true);
+    try {
+      await startAdminConversation();
+    } finally {
+      setOpeningAdminChat(false);
+    }
+  };
+
   if (!activeConversation) {
+    const isAdmin = currentUser?.role === 'admin' && currentUser?.status === 'active';
+    const isActive = currentUser?.status === 'active';
+
     return (
       <main className="chat-area empty-chat-state">
         <div className="empty-content">
           <div className="empty-icon">💬</div>
           <h3>Select a Conversation</h3>
           <p>
-            Choose a direct message with a friend or enter "Our Inner Circle" group chat preview to begin messaging.
+            Start a private chat with an approved trusted contact, message the circle administrator, or select an existing conversation.
           </p>
-          <button
-            className="btn-primary mobile-open-sidebar-btn"
-            onClick={() => setIsMobileSidebarOpen(true)}
-          >
-            Open Conversations
-          </button>
+          {chatError && (
+            <div className="error-alert" role="alert" style={{ marginBottom: '1rem' }}>
+              <span>⚠️ {chatError}</span>
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => setShowNewChatModal(true)}
+              disabled={!isActive}
+            >
+              + Start a Chat
+            </button>
+            {!isAdmin && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleMessageAdminFromEmpty}
+                disabled={openingAdminChat || !isActive}
+              >
+                🛡️ {openingAdminChat ? 'Opening...' : 'Message Admin'}
+              </button>
+            )}
+            <button
+              className="btn-secondary mobile-open-sidebar-btn"
+              onClick={() => setIsMobileSidebarOpen(true)}
+            >
+              Open Conversations
+            </button>
+          </div>
         </div>
+        {showNewChatModal && (
+          <NewChatModal onClose={() => setShowNewChatModal(false)} />
+        )}
       </main>
     );
   }
@@ -125,16 +182,21 @@ export const ChatArea: React.FC = () => {
             ← Back
           </button>
 
-          <div
-            className="chat-header-avatar"
-            style={{
-              backgroundColor: isGroup
-                ? '#4f46e5'
-                : otherParticipant?.avatarBg || '#6b7280',
-            }}
-          >
-            {isGroup ? '👥' : otherParticipant?.name.charAt(0) || '?'}
-          </div>
+          {isGroup ? (
+            <div
+              className="chat-header-avatar"
+              style={{ backgroundColor: '#4f46e5' }}
+            >
+              👥
+            </div>
+          ) : (
+            <Avatar
+              name={otherParticipant?.name || '?'}
+              avatarBg={otherParticipant?.avatarBg || '#6b7280'}
+              avatarUrl={otherParticipant?.avatarUrl}
+              className="chat-header-avatar"
+            />
+          )}
 
           <div className="chat-header-info">
             <div className="chat-title-row">
@@ -153,7 +215,10 @@ export const ChatArea: React.FC = () => {
             <span className="chat-subtitle">
               {isGroup
                 ? `${activeConversation.participantIds.length} circle members`
-                : otherParticipant?.email}
+                : otherParticipant?.email ||
+                  (otherParticipant?.role === 'admin'
+                    ? 'Circle Administrator'
+                    : 'Private Direct Chat')}
             </span>
           </div>
         </div>
@@ -261,6 +326,26 @@ export const ChatArea: React.FC = () => {
 
       {/* Message Stream */}
       <div className="messages-stream">
+        {chatError && (
+          <div
+            className="error-alert"
+            role="alert"
+            style={{
+              margin: '0 0 0.75rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '0.75rem',
+            }}
+          >
+            <span>⚠️ {chatError}</span>
+            {clearChatError && (
+              <button type="button" className="btn-secondary btn-sm" onClick={clearChatError}>
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
         <div className="stream-notice">
           <span>
             {authMode === 'supabase'
@@ -279,7 +364,7 @@ export const ChatArea: React.FC = () => {
           </div>
         ) : (
           displayedMessages.map((msg) => {
-            const sender = users.find((u) => u.id === msg.senderId);
+            const sender = lookupParticipant(msg.senderId);
             const isMine = msg.senderId === currentUser?.id;
 
             return (
@@ -307,7 +392,7 @@ export const ChatArea: React.FC = () => {
             {replyingToMessage && (
               <div className="replying-banner">
                 <div className="replying-info">
-                  <span className="replying-label">Replying to {users.find((u) => u.id === replyingToMessage.senderId)?.name || 'User'}:</span>
+                  <span className="replying-label">Replying to {lookupParticipant(replyingToMessage.senderId)?.name || 'User'}:</span>
                   <span className="replying-snippet">"{replyingToMessage.text.substring(0, 45)}"</span>
                 </div>
                 <button

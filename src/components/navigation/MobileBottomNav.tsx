@@ -7,7 +7,7 @@ export const MobileBottomNav: React.FC = () => {
 
   if (!currentUser) return null;
 
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = currentUser.role === 'admin' && currentUser.status === 'active';
 
   const mobileTabs: { id: ViewType; label: string; icon: string }[] = [
     { id: 'home', label: 'Home', icon: '🏠' },

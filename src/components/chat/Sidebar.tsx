@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Badge } from '../common/Badge';
+import { Avatar } from '../common/Avatar';
+import { NewChatModal } from './NewChatModal';
 
 export const Sidebar: React.FC = () => {
   const {
     currentUser,
     users,
+    adminUsers,
+    conversationPeers,
     conversations,
     activeConversationId,
     setActiveConversationId,
@@ -13,18 +17,39 @@ export const Sidebar: React.FC = () => {
     setCurrentView,
     isMobileSidebarOpen,
     setIsMobileSidebarOpen,
+    startAdminConversation,
   } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [showNewChatModal, setShowNewChatModal] = useState(false);
+  const [openingAdminChat, setOpeningAdminChat] = useState(false);
+  const [sidebarError, setSidebarError] = useState<string | null>(null);
 
   if (!currentUser) return null;
 
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = currentUser.role === 'admin' && currentUser.status === 'active';
+  const isActive = currentUser.status === 'active';
+
+  const lookupUserById = (userId?: string) => {
+    if (!userId) return undefined;
+    return (
+      users.find((u) => u.id === userId) ||
+      adminUsers?.find((u) => u.id === userId) ||
+      conversationPeers?.find((u) => u.id === userId)
+    );
+  };
 
   // Filter conversations
   const filteredConversations = conversations.filter((c) => {
     if (!searchQuery.trim()) return true;
-    return c.name.toLowerCase().includes(searchQuery.toLowerCase().trim());
+    const q = searchQuery.toLowerCase().trim();
+    if (c.name.toLowerCase().includes(q)) return true;
+    if (c.type === 'direct') {
+      const targetId = c.participantIds.find((id) => id !== currentUser.id) || c.participantIds[0];
+      const peer = lookupUserById(targetId);
+      if (peer?.name.toLowerCase().includes(q)) return true;
+    }
+    return false;
   });
 
   const groupConversations = filteredConversations.filter((c) => c.type === 'group');
@@ -36,9 +61,23 @@ export const Sidebar: React.FC = () => {
     setIsMobileSidebarOpen(false);
   };
 
+  const handleMessageAdmin = async () => {
+    if (!startAdminConversation || openingAdminChat || !isActive) return;
+    setSidebarError(null);
+    setOpeningAdminChat(true);
+    try {
+      const res = await startAdminConversation();
+      if (res.error) {
+        setSidebarError(res.error);
+      }
+    } finally {
+      setOpeningAdminChat(false);
+    }
+  };
+
   const getDirectChatTargetUser = (participantIds: string[]) => {
     const targetId = participantIds.find((id) => id !== currentUser.id) || participantIds[0];
-    return users.find((u) => u.id === targetId);
+    return lookupUserById(targetId);
   };
 
   return (
@@ -46,14 +85,35 @@ export const Sidebar: React.FC = () => {
       <div className="sidebar-header">
         <div className="sidebar-title-row">
           <h3>Private Conversations</h3>
-          <button
-            className="mobile-close-sidebar-btn"
-            onClick={() => setIsMobileSidebarOpen(false)}
-            aria-label="Close sidebar"
-          >
-            ✕
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => {
+                setSidebarError(null);
+                setShowNewChatModal(true);
+              }}
+              disabled={!isActive}
+              title="Start a private conversation"
+              aria-label="New Chat"
+            >
+              + New Chat
+            </button>
+            <button
+              className="mobile-close-sidebar-btn"
+              onClick={() => setIsMobileSidebarOpen(false)}
+              aria-label="Close sidebar"
+            >
+              ✕
+            </button>
+          </div>
         </div>
+
+        {sidebarError && (
+          <div className="error-alert" role="alert" style={{ marginTop: '0.5rem', fontSize: '0.78rem', padding: '6px 10px' }}>
+            <span>⚠️ {sidebarError}</span>
+          </div>
+        )}
 
         <div className="search-bar">
           <span className="search-icon">🔍</span>
@@ -131,14 +191,12 @@ export const Sidebar: React.FC = () => {
                 className={`conv-item ${isActive ? 'active' : ''}`}
                 onClick={() => handleSelectConversation(conv.id)}
               >
-                <div
+                <Avatar
+                  name={targetUser?.name || conv.name}
+                  avatarBg={targetUser?.avatarBg || '#6366f1'}
+                  avatarUrl={targetUser?.avatarUrl}
                   className="conv-avatar"
-                  style={{
-                    backgroundColor: targetUser?.avatarBg || '#6366f1',
-                  }}
-                >
-                  {targetUser?.name.charAt(0) || conv.name.charAt(0)}
-                </div>
+                />
                 <div className="conv-body">
                   <div className="conv-top-row">
                     <span className="conv-name">
@@ -161,8 +219,8 @@ export const Sidebar: React.FC = () => {
         )}
       </div>
 
-      {/* Admin Quick Action in Sidebar */}
-      {isAdmin && (
+      {/* Admin Quick Action in Sidebar OR Member "Message Admin" Shortcut */}
+      {isAdmin ? (
         <div className="sidebar-footer">
           <button
             className={`admin-shortcut-btn ${currentView === 'admin' ? 'active' : ''}`}
@@ -175,6 +233,22 @@ export const Sidebar: React.FC = () => {
             <span>Open Admin Dashboard</span>
           </button>
         </div>
+      ) : (
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="admin-shortcut-btn"
+            onClick={handleMessageAdmin}
+            disabled={openingAdminChat || !isActive}
+          >
+            <span className="shortcut-icon">🛡️</span>
+            <span>{openingAdminChat ? 'Opening Admin Chat...' : 'Message Admin'}</span>
+          </button>
+        </div>
+      )}
+
+      {showNewChatModal && (
+        <NewChatModal onClose={() => setShowNewChatModal(false)} />
       )}
     </aside>
   );

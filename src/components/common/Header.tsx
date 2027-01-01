@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { Badge } from './Badge';
+import { Avatar } from './Avatar';
 
 interface HeaderProps {
   onOpenProfile: () => void;
@@ -21,7 +22,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenProfile }) => {
 
   if (!currentUser) return null;
 
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = currentUser.role === 'admin' && currentUser.status === 'active';
 
   return (
     <header className="app-header">
@@ -81,12 +82,12 @@ export const Header: React.FC<HeaderProps> = ({ onOpenProfile }) => {
           onClick={onOpenProfile}
           title="View profile & settings"
         >
-          <div
+          <Avatar
+            name={currentUser.name}
+            avatarBg={currentUser.avatarBg}
+            avatarUrl={currentUser.avatarUrl}
             className="user-avatar"
-            style={{ backgroundColor: currentUser.avatarBg }}
-          >
-            {currentUser.name.charAt(0)}
-          </div>
+          />
           <div className="user-details">
             <span className="user-name">{currentUser.name}</span>
             <Badge

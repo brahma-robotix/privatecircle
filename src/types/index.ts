@@ -57,6 +57,8 @@ export interface User {
   role: UserRole;
   status: UserStatus;
   avatarBg: string;
+  avatarUrl?: string;
+  avatarPath?: string;
   bio?: string;
   partnerId?: string;
   relationshipStartDate?: string;
@@ -64,16 +66,20 @@ export interface User {
   privacySettings?: PrivacySettings;
 }
 
-export type InvitationStatus = 'pending' | 'approved' | 'rejected';
+export type InvitationStatus = 'pending' | 'used' | 'expired' | 'revoked' | 'approved' | 'rejected';
 
 export interface Invitation {
   id: string;
-  email: string;
+  email?: string;
   invitedBy: string;
   status: InvitationStatus;
   createdAt: string;
-  code?: string;
+  createdAtIso?: string;
+  maskedToken?: string;
   expiresAt?: string;
+  expiresAtIso?: string;
+  usedAt?: string;
+  revokedAt?: string;
 }
 
 export interface Attachment {

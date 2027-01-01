@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { DistanceService, resolvePartnerContext } from '../../services/distanceService';
+import { Avatar } from '../common/Avatar';
 
 export const HomeView: React.FC = () => {
   const {
@@ -92,23 +93,23 @@ export const HomeView: React.FC = () => {
         <div className="hero-main-row">
           <div className="hero-partner-info">
             <div className="hero-avatar-pair">
-              <div
+              <Avatar
+                name={currentUser.name}
+                avatarBg={currentUser.avatarBg}
+                avatarUrl={currentUser.avatarUrl}
                 className="hero-avatar my-avatar"
-                style={{ backgroundColor: currentUser.avatarBg }}
-              >
-                {currentUser.name.charAt(0)}
-              </div>
+              />
               {partner && (
                 <>
                   <div className="hero-avatar-connector">
                     <span>⇄</span>
                   </div>
-                  <div
+                  <Avatar
+                    name={partner.name}
+                    avatarBg={partner.avatarBg || '#ec4899'}
+                    avatarUrl={partner.avatarUrl}
                     className="hero-avatar partner-avatar"
-                    style={{ backgroundColor: partner.avatarBg || '#ec4899' }}
-                  >
-                    {partner.name.charAt(0)}
-                  </div>
+                  />
                 </>
               )}
             </div>
@@ -325,12 +326,12 @@ export const HomeView: React.FC = () => {
                 className="circle-user-pill"
                 title={`${u.name} (${u.role})`}
               >
-                <div
+                <Avatar
+                  name={u.name}
+                  avatarBg={u.avatarBg}
+                  avatarUrl={u.avatarUrl}
                   className="circle-pill-avatar"
-                  style={{ backgroundColor: u.avatarBg }}
-                >
-                  {u.name.charAt(0)}
-                </div>
+                />
                 <span className="circle-pill-name">{u.name}</span>
                 {partner && u.id === partner.id && <span className="partner-heart-dot">❤️</span>}
               </div>

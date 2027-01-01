@@ -137,7 +137,7 @@ describe('PrivateCircle Prototype Verification', () => {
     expect(screen.getByText(/Current Circle Members \(4\)/i)).toBeDefined();
   });
 
-  it('verifies Admin Dashboard prototype actions: approve/reject invites and member suspension', () => {
+  it('verifies Admin Dashboard prototype actions: generate/revoke invites and member suspension', async () => {
     render(<App />);
 
     // Navigate to Admin Dashboard as Alex
@@ -145,14 +145,17 @@ describe('PrivateCircle Prototype Verification', () => {
     fireEvent.click(adminTab);
 
     expect(screen.getByRole('heading', { name: /Approved Circle Members/i })).toBeDefined();
-    expect(screen.getByRole('heading', { name: /Pending Access Requests/i })).toBeDefined();
+    expect(screen.getByRole('heading', { name: /Invitation Links/i })).toBeDefined();
 
-    // Find Approve button for pending invite
-    const approveBtn = screen.getAllByRole('button', { name: /✓ Approve \(Demo\)/i })[0];
-    fireEvent.click(approveBtn);
+    // Generate a new link-based invitation (no email required)
+    const genBtn = screen.getByRole('button', { name: /^Generate Invitation$/i });
+    fireEvent.click(genBtn);
+    expect(await screen.findByText(/Unique invitation link generated/i)).toBeDefined();
 
-    // Notification feedback appears
-    expect(screen.getByText(/\[Prototype Action\] Approved invitation/i)).toBeDefined();
+    // Revoke the first pending invitation
+    const revokeBtn = screen.getAllByRole('button', { name: /^Revoke$/i })[0];
+    fireEvent.click(revokeBtn);
+    expect(await screen.findByText(/\[Prototype Action\] Invitation revoked/i)).toBeDefined();
 
     // Test suspend action on a member
     const suspendBtns = screen.getAllByRole('button', { name: /Suspend/i });

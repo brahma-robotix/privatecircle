@@ -8,6 +8,8 @@ export const LoginScreen: React.FC = () => {
     login,
     authMode,
     isCloudOnly,
+    authCallbackError,
+    clearAuthCallbackError,
     setAuthMode,
     supabaseSignIn,
     supabaseSignUp,
@@ -29,20 +31,24 @@ export const LoginScreen: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Auto-detect invite code & email from query params (e.g. ?invite=PRIV-XXXX-EML)
+  // Auto-detect invite token & email from query params (e.g. ?token=... or ?invite=...)
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.search) {
       const params = new URLSearchParams(window.location.search);
-      const codeParam = params.get('invite') || params.get('code');
+      const tokenParam = params.get('token') || params.get('invite') || params.get('code');
       const emailParam = params.get('email');
 
-      if (codeParam) {
-        setInviteCode(codeParam.trim());
+      if (tokenParam) {
+        setInviteCode(tokenParam.trim());
         setTab('signup');
-        setSuccessMessage(`Circle invitation code ${codeParam.trim()} detected! Complete registration below.`);
+        setSuccessMessage('Circle invitation link detected! Enter your name, email, and password below to join.');
       }
       if (emailParam) {
         setEmail(emailParam.trim());
+      }
+      if (tokenParam || emailParam) {
+        // Remove sensitive invite token from address bar & history once read into memory.
+        window.history.replaceState({}, document.title, window.location.pathname);
       }
     }
   }, []);
@@ -54,6 +60,7 @@ export const LoginScreen: React.FC = () => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthCallbackError?.();
 
     if (!email.trim() || !password) {
       setErrorMessage('Please enter both your email address and password.');
@@ -76,13 +83,22 @@ export const LoginScreen: React.FC = () => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthCallbackError?.();
 
-    if (!name.trim()) {
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanToken = inviteCode.trim();
+
+    if (!cleanName) {
       setErrorMessage('Please enter your name or nickname.');
       return;
     }
-    if (!email.trim() || !password) {
-      setErrorMessage('Please enter both your email address and password.');
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMessage('Please enter the valid email address to which your invitation was issued.');
+      return;
+    }
+    if (!cleanToken) {
+      setErrorMessage('An invitation token is required to create a PrivateCircle account.');
       return;
     }
     if (password.length < 6) {
@@ -96,10 +112,10 @@ export const LoginScreen: React.FC = () => {
 
     setLoading(true);
     const { error } = await supabaseSignUp(
-      email.trim(),
+      cleanEmail,
       password,
-      name.trim(),
-      inviteCode.trim()
+      cleanName,
+      cleanToken
     );
     setLoading(false);
 
@@ -120,6 +136,7 @@ export const LoginScreen: React.FC = () => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthCallbackError?.();
 
     if (!email.trim()) {
       setErrorMessage('Please enter the email address for your account.');
@@ -193,9 +210,9 @@ export const LoginScreen: React.FC = () => {
         </div>
 
         {/* Global Error Banner */}
-        {errorMessage && (
+        {(errorMessage || authCallbackError) && (
           <div className="error-alert" role="alert" style={{ marginBottom: '1.25rem' }}>
-            <span>⚠️ {errorMessage}</span>
+            <span>⚠️ {errorMessage || authCallbackError}</span>
           </div>
         )}
 
@@ -340,20 +357,21 @@ export const LoginScreen: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="signup-invite-code">Invitation Code</label>
+                  <label htmlFor="signup-invite-code">Invitation Token</label>
                   <input
                     id="signup-invite-code"
                     type="text"
                     className="text-input"
-                    placeholder="Enter circle invite code (e.g. INV-xxxx)"
+                    placeholder="Paste your one-time invitation token"
                     value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                    onChange={(e) => setInviteCode(e.target.value)}
+                    required
                     disabled={loading}
                     autoComplete="off"
-                    style={{ letterSpacing: '0.06em', textTransform: 'uppercase' }}
+                    style={{ letterSpacing: '0.03em' }}
                   />
                   <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    🔒 PrivateCircle is strictly invite-only. Enter the invitation code issued by your circle administrator (or the initial founder bootstrap token).
+                    🔒 PrivateCircle is strictly invite-only. Open your one-time invitation link or paste the token from your circle administrator.
                   </span>
                 </div>
 

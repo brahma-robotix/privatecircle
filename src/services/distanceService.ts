@@ -77,22 +77,20 @@ export const resolvePartnerContext = (
     return { partner: null, directConversationId: null, circleConversation };
   }
 
+  const activeUsers = users.filter((u) => u.status === 'active');
   let partner: User | null = null;
   if (currentUser.partnerId) {
-    partner = users.find((u) => u.id === currentUser.partnerId) || null;
+    partner = activeUsers.find((u) => u.id === currentUser.partnerId) || null;
   }
   if (!partner) {
-    partner = users.find((u) => u.partnerId === currentUser.id) || null;
+    partner = activeUsers.find((u) => u.partnerId === currentUser.id) || null;
   }
   if (!partner && (currentUser.id === 'user-admin' || currentUser.id === 'user-girlfriend')) {
     const legacyPartnerId = currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin';
-    partner = users.find((u) => u.id === legacyPartnerId) || null;
+    partner = activeUsers.find((u) => u.id === legacyPartnerId) || null;
   }
   if (!partner) {
-    partner =
-      users.find((u) => u.id !== currentUser.id && u.status === 'active') ||
-      users.find((u) => u.id !== currentUser.id) ||
-      null;
+    partner = activeUsers.find((u) => u.id !== currentUser.id) || null;
   }
 
   const directConv =
