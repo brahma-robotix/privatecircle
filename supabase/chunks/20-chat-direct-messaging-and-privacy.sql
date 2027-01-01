@@ -33,7 +33,9 @@
 --      on INSERT/UPDATE/DELETE of messages and INSERT/DELETE of attachments.
 --   8. Scopes `public.memories` `visibility = 'group'` strictly to members of
 --      `shared_conversation_id` (plus owner membership & unblocked check) so
---      group memories can NEVER leak to unrelated trusted contacts.
+--      group memories can NEVER leak to unrelated trusted contacts, and sets
+--      the column default for `public.memories.visibility` from `'partner'`
+--      to `'private'`.
 -- ==============================================================================
 
 -- 1) Ensure RLS is enabled on all affected tables
@@ -54,6 +56,10 @@ ALTER TABLE public.conversations
 ALTER TABLE public.memories
   ADD COLUMN IF NOT EXISTS shared_conversation_id uuid
   REFERENCES public.conversations(id) ON DELETE SET NULL;
+
+-- Privacy-first default: matches live DB baseline ('partner') -> 'private'
+ALTER TABLE public.memories
+  ALTER COLUMN visibility SET DEFAULT 'private';
 
 -- Backfill canonical pair key for any pre-existing 2-person direct conversations
 WITH direct_pairs AS (

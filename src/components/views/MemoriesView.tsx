@@ -1,9 +1,15 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { MemoryItem } from '../../types';
+import { Attachment, MemoryItem } from '../../types';
+import { MediaStorageService } from '../../services/mediaStorageService';
 
 type AlbumFilter = 'All' | 'Paris Moments' | 'Trips & Dates' | 'Favorites';
 type ViewMode = 'timeline' | 'grid';
+type SavePhase = 'idle' | 'uploading' | 'saving';
+
+const MAX_IMAGE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_VIDEO_DURATION_SECONDS = 60;
 
 export const MemoriesView: React.FC = () => {
   const {
@@ -15,30 +21,59 @@ export const MemoriesView: React.FC = () => {
     addMemoryComment,
     currentUser,
     users,
+    authMode,
   } = useApp();
 
   const [activeAlbum, setActiveAlbum] = useState<AlbumFilter>('All');
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMemory, setSelectedMemory] = useState<MemoryItem | null>(null);
+  const [vaultNotice, setVaultNotice] = useState<string | null>(null);
 
   // Upload Modal State (privacy-first defaults: Private (Only Me), album All, no pre-tags)
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [formTitle, setFormTitle] = useState('');
   const [formCaption, setFormCaption] = useState('');
   const [formMediaType, setFormMediaType] = useState<'image' | 'video'>('image');
-  const [formUrl, setFormUrl] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [uploadedAttachment, setUploadedAttachment] = useState<(Attachment & { filePath?: string }) | null>(null);
+  const [isReadingMetadata, setIsReadingMetadata] = useState(false);
   const [formAlbum, setFormAlbum] = useState<MemoryItem['album']>('All');
   const [formLocation, setFormLocation] = useState('');
   const [formDuration, setFormDuration] = useState<number>(15);
   const [formVisibility, setFormVisibility] = useState<MemoryItem['visibility']>('private');
   const [formGroupId, setFormGroupId] = useState<string>('');
   const [formTaggedPeople, setFormTaggedPeople] = useState<string[]>([]);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [savePhase, setSavePhase] = useState<SavePhase>('idle');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [hasFailedSave, setHasFailedSave] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrlRef = useRef<string | null>(null);
+  const uploadedAttachmentRef = useRef<(Attachment & { filePath?: string }) | null>(null);
 
   // New Comment Input in Lightbox
   const [commentInput, setCommentInput] = useState('');
+
+  useEffect(() => {
+    previewUrlRef.current = previewUrl;
+  }, [previewUrl]);
+
+  useEffect(() => {
+    uploadedAttachmentRef.current = uploadedAttachment;
+  }, [uploadedAttachment]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+      if (authMode === 'supabase' && uploadedAttachmentRef.current?.filePath) {
+        MediaStorageService.deleteAttachment(uploadedAttachmentRef.current.filePath).catch(() => {});
+      }
+    };
+  }, [authMode]);
 
   if (!currentUser) return null;
 
@@ -90,20 +125,135 @@ export const MemoriesView: React.FC = () => {
   const groupConversations = (conversations || []).filter((c) => c.type === 'group');
   const taggableMembers = users.filter((u) => u.status === 'active');
 
+  const cleanupOrphanUpload = (attachment: (Attachment & { filePath?: string }) | null) => {
+    if (authMode === 'supabase' && attachment?.filePath) {
+      MediaStorageService.deleteAttachment(attachment.filePath).catch((err) => {
+        console.warn('[MemoriesView] Failed to clean up unused upload:', err);
+      });
+    }
+  };
+
+  const revokePreview = (url: string | null) => {
+    if (url && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const resetFileSelection = (discardRemoteUpload = true) => {
+    if (discardRemoteUpload && uploadedAttachment) {
+      cleanupOrphanUpload(uploadedAttachment);
+    }
+    setUploadedAttachment(null);
+    uploadedAttachmentRef.current = null;
+    revokePreview(previewUrl);
+    setPreviewUrl(null);
+    previewUrlRef.current = null;
+    setSelectedFile(null);
+    setIsReadingMetadata(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   const handleOpenUploadModal = () => {
+    resetFileSelection(true);
     setFormTitle('');
     setFormCaption('');
     setFormMediaType('image');
-    setFormUrl('');
     setFormAlbum('All');
     setFormLocation('');
     setFormDuration(15);
     setFormVisibility('private');
     setFormGroupId('');
     setFormTaggedPeople([]);
-    setUploadProgress(null);
+    setSavePhase('idle');
     setUploadError(null);
+    setHasFailedSave(false);
     setShowUploadModal(true);
+  };
+
+  const handleCloseUploadModal = (discardRemoteUpload = true) => {
+    if (savePhase !== 'idle') return;
+    resetFileSelection(discardRemoteUpload);
+    setUploadError(null);
+    setHasFailedSave(false);
+    setShowUploadModal(false);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadError(null);
+    setHasFailedSave(false);
+
+    if (uploadedAttachment) {
+      cleanupOrphanUpload(uploadedAttachment);
+      setUploadedAttachment(null);
+      uploadedAttachmentRef.current = null;
+    }
+
+    const isSvg = file.type.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(file.name);
+    const isImage = file.type.startsWith('image/') && !isSvg;
+    const isVideo = file.type.startsWith('video/');
+
+    if (!isImage && !isVideo) {
+      resetFileSelection(false);
+      setUploadError(
+        isSvg
+          ? 'SVG files are not allowed for security reasons. Please select a JPG, PNG, WebP, GIF photo or MP4/WebM video.'
+          : 'Unsupported file format. Please select a photo (JPG, PNG, WebP, GIF) or video (MP4, WebM, MOV).'
+      );
+      return;
+    }
+
+    const maxBytes = isVideo ? MAX_VIDEO_SIZE_BYTES : MAX_IMAGE_SIZE_BYTES;
+    if (file.size > maxBytes) {
+      resetFileSelection(false);
+      setUploadError(
+        `File is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is ${isVideo ? '50 MB for videos' : '20 MB for photos'}.`
+      );
+      return;
+    }
+
+    if (previewUrl) {
+      revokePreview(previewUrl);
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    setSelectedFile(file);
+    setPreviewUrl(objectUrl);
+    previewUrlRef.current = objectUrl;
+    setFormMediaType(isVideo ? 'video' : 'image');
+
+    if (isVideo) {
+      setIsReadingMetadata(true);
+      const tempVideo = document.createElement('video');
+      tempVideo.preload = 'metadata';
+
+      tempVideo.onloadedmetadata = () => {
+        setIsReadingMetadata(false);
+        const duration = tempVideo.duration;
+        if (Number.isFinite(duration) && duration > 0) {
+          const rounded = Math.ceil(duration);
+          setFormDuration(rounded);
+          if (duration > MAX_VIDEO_DURATION_SECONDS) {
+            setUploadError(
+              `Video duration is ${Math.round(duration)} seconds. Videos in PrivateCircle must be 60 seconds or shorter.`
+            );
+          }
+        }
+      };
+
+      tempVideo.onerror = () => {
+        setIsReadingMetadata(false);
+        setUploadError('Could not read video duration automatically. Please verify it is 60 seconds or shorter.');
+      };
+
+      tempVideo.src = objectUrl;
+    } else {
+      setIsReadingMetadata(false);
+    }
   };
 
   const handleTagToggle = (personName: string) => {
@@ -112,16 +262,28 @@ export const MemoriesView: React.FC = () => {
     );
   };
 
-  const handleStartUpload = (e: React.FormEvent) => {
+  const handleStartUpload = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savePhase !== 'idle' || isReadingMetadata) return;
+
+    if (currentUser.status === 'suspended') {
+      setUploadError('Your account is suspended and cannot upload memories.');
+      return;
+    }
+
     if (!formCaption.trim() && !formTitle.trim()) {
       setUploadError('Please provide a title or caption for this memory.');
       return;
     }
 
     // Video duration limit enforcement: Videos must be under 60 seconds
-    if (formMediaType === 'video' && formDuration > 60) {
+    if (formMediaType === 'video' && formDuration > MAX_VIDEO_DURATION_SECONDS) {
       setUploadError('Videos in PrivateCircle must be 60 seconds or shorter.');
+      return;
+    }
+
+    if (!selectedFile) {
+      setUploadError('Please select a photo or video file from your device before saving.');
       return;
     }
 
@@ -131,26 +293,45 @@ export const MemoriesView: React.FC = () => {
     }
 
     setUploadError(null);
-    setUploadProgress(15);
 
-    // Simulate reliable upload with progress stages
-    const step1 = setTimeout(() => setUploadProgress(45), 300);
-    const step2 = setTimeout(() => setUploadProgress(85), 600);
-    const step3 = setTimeout(() => {
-      setUploadProgress(100);
+    try {
+      let attachment = uploadedAttachment;
+      if (!attachment) {
+        setSavePhase('uploading');
+        const uploadRes = await MediaStorageService.uploadAttachment(selectedFile, formMediaType, {
+          filename: selectedFile.name,
+          userId: currentUser.id,
+          durationSeconds: formMediaType === 'video' ? formDuration : undefined,
+        });
 
-      const defaultImageUrl =
-        formMediaType === 'image'
-          ? formUrl.trim() ||
-            'https://images.unsplash.com/photo-1511739001486-6bfe10ce785f?auto=format&fit=crop&w=800&q=80'
-          : formUrl.trim() ||
-            'https://assets.mixkit.co/videos/preview/mixkit-hands-of-a-couple-holding-each-other-41617-large.mp4';
+        if (uploadRes.error || !uploadRes.attachment) {
+          setHasFailedSave(true);
+          setUploadError(
+            `Upload failed: ${uploadRes.error || 'Could not upload file to private storage.'} Please check your connection and permissions, then retry.`
+          );
+          return;
+        }
 
-      addMemory({
+        if (authMode === 'supabase' && !uploadRes.attachment.filePath) {
+          setHasFailedSave(true);
+          setUploadError(
+            'Upload failed: private storage did not return a valid file path. Please retry.'
+          );
+          return;
+        }
+
+        attachment = uploadRes.attachment;
+        setUploadedAttachment(attachment);
+        uploadedAttachmentRef.current = attachment;
+      }
+
+      setSavePhase('saving');
+      const saveRes = await addMemory({
         type: formMediaType,
-        url: defaultImageUrl,
+        url: attachment.url,
+        filePath: attachment.filePath,
         title: formTitle.trim() || 'Private Memory',
-        caption: formCaption.trim() || formTitle.trim() || 'Shared moments',
+        caption: formCaption.trim() || formTitle.trim() || selectedFile.name,
         locationLabel: formLocation.trim() || undefined,
         peopleIncluded: formTaggedPeople.length > 0 ? formTaggedPeople : undefined,
         visibility: formVisibility || 'private',
@@ -163,17 +344,41 @@ export const MemoriesView: React.FC = () => {
         comments: [],
       });
 
-      setTimeout(() => {
-        setUploadProgress(null);
-        setShowUploadModal(false);
-      }, 300);
-    }, 900);
+      if (saveRes.error || !saveRes.memory) {
+        setHasFailedSave(true);
+        const keptNote = attachment.filePath
+          ? ' Your uploaded file is kept ready so you can retry without re-uploading.'
+          : '';
+        setUploadError(
+          `Could not save memory to database: ${saveRes.error || 'Database did not confirm the save.'}${keptNote}`
+        );
+        return;
+      }
 
-    return () => {
-      clearTimeout(step1);
-      clearTimeout(step2);
-      clearTimeout(step3);
-    };
+      const savedVisibility = saveRes.memory.visibility || 'private';
+      const visLabel =
+        savedVisibility === 'private'
+          ? 'Private (Only Me)'
+          : savedVisibility === 'partner'
+            ? 'Partner Only'
+            : savedVisibility === 'circle'
+              ? 'Trusted Contacts'
+              : 'Group';
+
+      setHasFailedSave(false);
+      setUploadedAttachment(null);
+      uploadedAttachmentRef.current = null;
+      resetFileSelection(false);
+      setShowUploadModal(false);
+      setVaultNotice(`Memory saved to Vault (${visLabel}).`);
+    } catch (err: any) {
+      setHasFailedSave(true);
+      setUploadError(
+        `Save failed: ${err?.message || 'An unexpected error occurred.'} Please retry.`
+      );
+    } finally {
+      setSavePhase('idle');
+    }
   };
 
   const handleAddComment = (e: React.FormEvent) => {
@@ -235,6 +440,20 @@ export const MemoriesView: React.FC = () => {
           <strong>Privacy Assured:</strong> Media is encrypted in transit and stored with explicit manual location labels only. No EXIF scraping or background location metadata is extracted.
         </div>
       </div>
+
+      {vaultNotice && (
+        <div className="save-success-msg" role="status" style={{ marginBottom: '1rem' }}>
+          <span>✅ {vaultNotice}</span>
+          <button
+            type="button"
+            className="btn-link btn-sm"
+            onClick={() => setVaultNotice(null)}
+            style={{ marginLeft: '0.75rem' }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="album-filters-bar">
@@ -603,8 +822,10 @@ export const MemoriesView: React.FC = () => {
             <div className="modal-header">
               <h3 id="upload-title">Add Memory to Vault</h3>
               <button
+                type="button"
                 className="modal-close-btn"
-                onClick={() => setShowUploadModal(false)}
+                onClick={() => handleCloseUploadModal(true)}
+                disabled={savePhase !== 'idle'}
                 aria-label="Close modal"
               >
                 ✕
@@ -617,6 +838,80 @@ export const MemoriesView: React.FC = () => {
                   <span>⚠️ {uploadError}</span>
                 </div>
               )}
+
+              <div className="form-group">
+                <label htmlFor="mem-file">Photo or Video File *</label>
+                <input
+                  ref={fileInputRef}
+                  id="mem-file"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,video/*"
+                  onChange={handleFileChange}
+                  disabled={savePhase !== 'idle'}
+                  style={{ display: 'none' }}
+                />
+
+                {!previewUrl ? (
+                  <div
+                    className="dropzone-box"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => savePhase === 'idle' && fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && savePhase === 'idle') {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                  >
+                    <span className="dropzone-icon">📷 / 🎥</span>
+                    <p className="dropzone-text">
+                      Select a photo or short video from your device
+                    </p>
+                    <span className="dropzone-sub">
+                      {authMode === 'supabase'
+                        ? 'Uploaded directly to private storage (max 20 MB photo / 50 MB video, ≤ 60s).'
+                        : 'Select a real device file for local preview (max 20 MB photo / 50 MB video, ≤ 60s).'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="media-preview-container">
+                    <div className="media-preview-box">
+                      {formMediaType === 'image' ? (
+                        <img
+                          src={previewUrl}
+                          alt="Selected memory preview"
+                          className="media-preview-img"
+                        />
+                      ) : (
+                        <video
+                          src={previewUrl}
+                          controls
+                          className="media-preview-video"
+                          aria-label="Selected memory video preview"
+                        />
+                      )}
+                    </div>
+                    <div className="media-file-info">
+                      <span className="file-info-badge">
+                        {formMediaType === 'image' ? '📸 Photo' : '🎬 Video'}
+                      </span>
+                      <span className="file-info-name">{selectedFile?.name}</span>
+                      {uploadedAttachment?.filePath && (
+                        <span className="field-hint">Uploaded to private storage</span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-link btn-change-file"
+                        disabled={savePhase !== 'idle'}
+                        onClick={() => resetFileSelection(true)}
+                      >
+                        Choose different file
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="form-row">
                 <div className="form-group flex-1">
@@ -771,18 +1066,14 @@ export const MemoriesView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Progress Bar (Simulated Upload) */}
-              {uploadProgress !== null && (
-                <div className="upload-progress-container">
+              {savePhase !== 'idle' && (
+                <div className="upload-progress-container" role="status" aria-live="polite">
                   <div className="progress-labels">
-                    <span>Uploading memory securely...</span>
-                    <span>{uploadProgress}%</span>
-                  </div>
-                  <div className="progress-track">
-                    <div
-                      className="progress-bar"
-                      style={{ width: `${uploadProgress}%` }}
-                    />
+                    <span>
+                      {savePhase === 'uploading'
+                        ? 'Uploading file to private storage...'
+                        : 'Saving memory to database...'}
+                    </span>
                   </div>
                 </div>
               )}
@@ -791,17 +1082,27 @@ export const MemoriesView: React.FC = () => {
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setShowUploadModal(false)}
-                  disabled={uploadProgress !== null}
+                  onClick={() => handleCloseUploadModal(true)}
+                  disabled={savePhase !== 'idle'}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   className="btn-primary"
-                  disabled={uploadProgress !== null}
+                  disabled={savePhase !== 'idle' || isReadingMetadata}
                 >
-                  {uploadProgress !== null ? 'Uploading...' : 'Save to Vault'}
+                  {savePhase === 'uploading'
+                    ? 'Uploading...'
+                    : savePhase === 'saving'
+                      ? 'Saving...'
+                      : isReadingMetadata
+                        ? 'Reading video...'
+                        : hasFailedSave
+                          ? uploadedAttachment
+                            ? 'Retry Save'
+                            : 'Retry Upload'
+                          : 'Save to Vault'}
                 </button>
               </div>
             </form>

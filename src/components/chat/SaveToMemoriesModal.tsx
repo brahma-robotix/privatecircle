@@ -24,6 +24,8 @@ export const SaveToMemoriesModal: React.FC<SaveToMemoriesModalProps> = ({
   const [visibility, setVisibility] = useState<NonNullable<MemoryItem['visibility']>>('private');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [hasFailed, setHasFailed] = useState(false);
 
   if (!currentUser || (attachment.type !== 'image' && attachment.type !== 'video')) {
     return null;
@@ -31,8 +33,9 @@ export const SaveToMemoriesModal: React.FC<SaveToMemoriesModalProps> = ({
 
   const groupConversations = conversations.filter((c) => c.type === 'group');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setError(null);
 
     if (visibility === 'group' && !selectedGroupId) {
@@ -40,28 +43,45 @@ export const SaveToMemoriesModal: React.FC<SaveToMemoriesModalProps> = ({
       return;
     }
 
-    addMemory({
-      type: attachment.type as 'image' | 'video',
-      url: attachment.url,
-      filePath: attachment.filePath,
-      title: title.trim() || undefined,
-      caption: caption.trim() || attachment.name || 'Saved memory',
-      album,
-      visibility,
-      sharedConversationId: visibility === 'group' ? selectedGroupId : undefined,
-      uploadedBy: currentUser.id,
-      uploaderName: currentUser.name,
-      durationSeconds: attachment.durationSeconds,
-      reactions: {},
-      comments: [],
-    } as Omit<MemoryItem, 'id' | 'date'>);
+    setIsSaving(true);
+    try {
+      const result = await addMemory({
+        type: attachment.type as 'image' | 'video',
+        url: attachment.url,
+        filePath: attachment.filePath,
+        title: title.trim() || undefined,
+        caption: caption.trim() || attachment.name || 'Saved memory',
+        album,
+        visibility,
+        sharedConversationId: visibility === 'group' ? selectedGroupId : undefined,
+        uploadedBy: currentUser.id,
+        uploaderName: currentUser.name,
+        durationSeconds: attachment.durationSeconds,
+        reactions: {},
+        comments: [],
+      } as Omit<MemoryItem, 'id' | 'date'> & { filePath?: string });
 
-    onSaved?.(visibility);
-    onClose();
+      if (result.error || !result.memory) {
+        setHasFailed(true);
+        setError(
+          `Could not save memory: ${result.error || 'Database did not confirm the save.'} Please try again.`
+        );
+        return;
+      }
+
+      setHasFailed(false);
+      onSaved?.(visibility);
+      onClose();
+    } catch (err: any) {
+      setHasFailed(true);
+      setError(`Could not save memory: ${err?.message || 'Unexpected error.'} Please try again.`);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={isSaving ? undefined : onClose}>
       <div
         className="modal-card"
         onClick={(e) => e.stopPropagation()}
@@ -80,6 +100,7 @@ export const SaveToMemoriesModal: React.FC<SaveToMemoriesModalProps> = ({
             type="button"
             className="modal-close-btn"
             onClick={onClose}
+            disabled={isSaving}
             aria-label="Close save to memories dialog"
           >
             ✕
@@ -178,15 +199,15 @@ export const SaveToMemoriesModal: React.FC<SaveToMemoriesModalProps> = ({
           )}
 
           <div className="modal-footer" style={{ paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }}>
-            <button type="button" className="btn-secondary" onClick={onClose}>
+            <button type="button" className="btn-secondary" onClick={onClose} disabled={isSaving}>
               Cancel
             </button>
             <button
               type="submit"
               className="btn-primary"
-              disabled={visibility === 'group' && !selectedGroupId}
+              disabled={isSaving || (visibility === 'group' && !selectedGroupId)}
             >
-              Save to Memories
+              {isSaving ? 'Saving...' : hasFailed ? 'Retry Save' : 'Save to Memories'}
             </button>
           </div>
         </form>

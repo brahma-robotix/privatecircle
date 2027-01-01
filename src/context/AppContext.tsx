@@ -177,7 +177,9 @@ export interface AppState {
   ) => void;
 
   // Memories Vault
-  addMemory: (item: Omit<MemoryItem, 'id' | 'date'>) => void;
+  addMemory: (
+    item: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string }
+  ) => Promise<{ memory: MemoryItem | null; error: string | null }>;
   toggleMemoryReaction: (memoryId: string, emoji: string) => void;
   addMemoryComment: (memoryId: string, text: string) => void;
   deleteMemory: (memoryId: string) => void;

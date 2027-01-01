@@ -18,6 +18,11 @@ import { CircleDataService } from '../services/circleDataService';
 import { useAuth } from './AuthContext';
 import { ProviderBootstrapProps } from './contextConfig';
 
+export interface AddMemoryResult {
+  memory: MemoryItem | null;
+  error: string | null;
+}
+
 export interface CircleHubContextValue {
   currentView: ViewType;
   isMobileSidebarOpen: boolean;
@@ -42,7 +47,7 @@ export interface CircleHubContextValue {
     description: string,
     icon?: string
   ) => void;
-  addMemory: (item: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string }) => void;
+  addMemory: (item: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string }) => Promise<AddMemoryResult>;
   toggleMemoryReaction: (memoryId: string, emoji: string) => void;
   addMemoryComment: (memoryId: string, text: string) => void;
   deleteMemory: (memoryId: string) => void;
@@ -204,35 +209,46 @@ export const CircleHubProvider: React.FC<ProviderBootstrapProps> = ({
     }
   };
 
-  const addMemory = (item: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string }) => {
+  const addMemory = async (
+    item: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string }
+  ): Promise<AddMemoryResult> => {
+    if (!currentUser) {
+      return { memory: null, error: 'You must be signed in to save a memory.' };
+    }
+    if (currentUser.status === 'suspended') {
+      return { memory: null, error: 'Your account is suspended and cannot save memories.' };
+    }
+
     const safeItem: Omit<MemoryItem, 'id' | 'date'> & { filePath?: string } = {
       ...item,
       visibility: item.visibility || 'private',
       album: item.album || 'All',
       sharedConversationId: item.visibility === 'group' ? item.sharedConversationId : undefined,
     };
-    const tempId = `mem-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`;
+
+    if (authMode === 'supabase') {
+      // Wait for database confirmation before updating UI state or reporting success.
+      const { memory, error } = await CircleDataService.createMemory(
+        currentUser.id,
+        currentUser.name,
+        safeItem
+      );
+      if (error || !memory) {
+        const message = error || 'Failed to save memory to the database. Please try again.';
+        console.warn('[CircleHubContext] Failed to save memory:', message);
+        return { memory: null, error: message };
+      }
+      setMemories((prev) => [memory, ...prev]);
+      return { memory, error: null };
+    }
+
     const newMem: MemoryItem = {
       ...safeItem,
-      id: tempId,
+      id: `mem-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
       date: 'Just now',
     };
     setMemories((prev) => [newMem, ...prev]);
-
-    if (authMode === 'supabase' && currentUser) {
-      CircleDataService.createMemory(currentUser.id, currentUser.name, safeItem).then(
-        ({ memory, error }) => {
-          if (error) {
-            setMemories((prev) => prev.filter((m) => m.id !== tempId));
-            console.warn('[CircleHubContext] Failed to save memory:', error);
-            return;
-          }
-          if (memory) {
-            setMemories((prev) => prev.map((m) => (m.id === tempId ? memory : m)));
-          }
-        }
-      );
-    }
+    return { memory: newMem, error: null };
   };
 
   const toggleMemoryReaction = (memoryId: string, emoji: string) => {

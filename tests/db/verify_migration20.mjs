@@ -235,7 +235,7 @@ async function run() {
       uploaded_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
       type text NOT NULL CHECK (type IN ('image','video')),
       url text NOT NULL,
-      visibility text NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','partner','circle','group')),
+      visibility text NOT NULL DEFAULT 'partner' CHECK (visibility IN ('private','partner','circle','group')),
       created_at timestamptz NOT NULL DEFAULT now()
     );
     ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;
@@ -395,9 +395,35 @@ async function run() {
       ('${IDS.suspended}', 's@example.test', 'Suspended S', 'member', 'suspended', '{"enabled":false,"audience":"off","duration":"always"}'::jsonb);
   `);
 
+  // Verify baseline matches live Supabase default ('partner') BEFORE applying Migration 20
+  const baselineVisDefault = (
+    await db.query(
+      `SELECT column_default FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'memories' AND column_name = 'visibility'`
+    )
+  ).rows[0]?.column_default;
+  assertTest(
+    'memories_baseline_default_matches_live_partner',
+    typeof baselineVisDefault === 'string' && baselineVisDefault.includes("'partner'"),
+    String(baselineVisDefault)
+  );
+
   // Apply Migration 20 VERBATIM
   await db.exec(migrationSql);
   assertTest('migration_20_applies_cleanly', true);
+
+  // Verify Migration 20 explicitly changed public.memories.visibility default to 'private'
+  const migratedVisDefault = (
+    await db.query(
+      `SELECT column_default FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'memories' AND column_name = 'visibility'`
+    )
+  ).rows[0]?.column_default;
+  assertTest(
+    'memories_migration20_sets_default_private',
+    typeof migratedVisDefault === 'string' &&
+      migratedVisDefault.includes("'private'") &&
+      !migratedVisDefault.includes("'partner'"),
+    String(migratedVisDefault)
+  );
 
   // Realtime publication includes conversation_participants & attachments
   const pubTables = (await db.query(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' ORDER BY tablename`)).rows.map((r) => r.tablename);
@@ -514,9 +540,20 @@ async function run() {
   await execAs('authenticated', IDS.memberB, () => db.query(`DELETE FROM public.messages WHERE id = $1`, [msg2]));
   assertTest('preview_reverts_on_delete', (await db.query(`SELECT last_message FROM public.conversations WHERE id = $1`, [convAB1])).rows[0].last_message === '[Attached image]');
 
-  // Valid private memory & private calendar event
-  const privateMemId = await execAs('authenticated', IDS.memberA, async () => (await db.query(`INSERT INTO public.memories (uploaded_by, type, url, visibility) VALUES ($1,'image',$2,'private') RETURNING id`, [IDS.memberA, memPath])).rows[0].id);
+  // Valid private memory (OMITTING visibility to verify DB default 'private'!) & private calendar event
+  const defaultMemRow = await execAs('authenticated', IDS.memberA, async () => (await db.query(`INSERT INTO public.memories (uploaded_by, type, url) VALUES ($1,'image',$2) RETURNING id, visibility`, [IDS.memberA, memPath])).rows[0]);
+  const privateMemId = defaultMemRow.id;
+  assertTest('memory_insert_omitting_visibility_defaults_to_private', defaultMemRow.visibility === 'private', String(defaultMemRow.visibility));
   await execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO public.calendar_events (owner_id, title, visibility) VALUES ($1,'Private Event','private')`, [IDS.memberA]));
+
+  // Unauthorized storage upload into another user's folder or nested path MUST fail with SQLSTATE 42501
+  const rStorOtherFolder = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [`${IDS.memberB}/spoof.jpg`, IDS.memberA, IDS.memberA])), '42501');
+  const rStorNested = await expectError(() => execAs('authenticated', IDS.memberA, () => db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('attachments', $1, $2, $3)`, [`${IDS.memberA}/nested/file.jpg`, IDS.memberA, IDS.memberA])), '42501');
+  assertTest(
+    'unauthorized_storage_uploads_rejected_42501',
+    rStorOtherFolder.ok && rStorNested.ok,
+    JSON.stringify({ otherFolder: rStorOtherFolder.detail, nested: rStorNested.detail })
+  );
 
   // Verify private memory + storage object are strictly private to A (invisible to trusted friends B/D, unrelated C, and Admin)
   const privMemB = await execAs('authenticated', IDS.memberB, async () => (await db.query(`SELECT id FROM public.memories WHERE id = $1`, [privateMemId])).rows);

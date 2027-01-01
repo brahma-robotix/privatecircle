@@ -391,6 +391,14 @@ export const CircleDataService = {
         .single();
 
       if (error || !data) {
+        if (error?.code === '42501') {
+          return {
+            memory: null,
+            error:
+              error.message ||
+              'Permission denied. Verify you own the uploaded file, your account is active, and you belong to the selected group.',
+          };
+        }
         return { memory: null, error: error?.message || 'Failed to save memory' };
       }
 

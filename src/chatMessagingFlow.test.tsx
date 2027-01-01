@@ -421,9 +421,10 @@ describe('Step 1: PrivateCircle Direct Messaging & Privacy (Mocked Client + Stat
       const peerEnd = sql20.indexOf('REVOKE ALL ON FUNCTION public.list_my_conversation_peers');
       expect(sql20.slice(peerStart, peerEnd)).not.toContain('p.email');
 
-      // public.memories RLS enabled, shared_conversation_id added, group visibility scoped strictly to group members
+      // public.memories RLS enabled, default visibility set to 'private', shared_conversation_id added, group visibility scoped strictly to group members
       expect(sql20).toContain('ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;');
       expect(sql20).toContain('ADD COLUMN IF NOT EXISTS shared_conversation_id uuid');
+      expect(sql20).toContain("ALTER COLUMN visibility SET DEFAULT 'private';");
       expect(sql20).not.toContain("visibility IN ('circle', 'group')");
       expect(sql20).not.toContain("visibility IN ('circle','group')");
       const memPolicyStart = sql20.indexOf('CREATE POLICY "Active users can view authorized memories"');
