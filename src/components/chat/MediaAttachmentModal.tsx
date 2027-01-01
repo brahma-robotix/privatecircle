@@ -274,7 +274,7 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
             onClick={handleSend}
             disabled={!previewUrl || loading}
           >
-            {loading ? 'Validating...' : 'Send Attachment'}
+            {loading ? (file ? 'Uploading...' : 'Validating...') : 'Send Attachment'}
           </button>
         </div>
       </div>

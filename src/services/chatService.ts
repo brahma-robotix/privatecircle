@@ -1,5 +1,5 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
-import { MediaStorageService } from './mediaStorageService';
+import { MediaStorageService, ATTACHMENT_SIGNED_URL_TTL_SECONDS } from './mediaStorageService';
 import { AvatarService } from './avatarService';
 import { Conversation, Message, Attachment, MessageReplyPreview, User } from '../types';
 import { RealtimeChannel } from '@supabase/supabase-js';
@@ -8,6 +8,7 @@ export interface ChatServiceCallbacks {
   onMessageInsert?: (message: Message) => void;
   onMessageUpdate?: (message: Message) => void;
   onMessageDelete?: (messageId: string) => void;
+  onAttachmentInsert?: (messageId: string, attachment: Attachment) => void;
   onReactionChange?: () => void;
 }
 
@@ -54,16 +55,21 @@ async function resolveAttachmentRows(
   return Promise.all(
     rows.map(async (row) => {
       const filePath = row.file_path || '';
-      const resolvedUrl =
-        filePath && !isDirectMediaUrl(filePath)
-          ? (await MediaStorageService.getSignedUrl(filePath)) || filePath
-          : filePath;
+      const isStoredPath = Boolean(filePath) && !isDirectMediaUrl(filePath);
+      const signedUrl = isStoredPath
+        ? await MediaStorageService.getSignedUrl(filePath, ATTACHMENT_SIGNED_URL_TTL_SECONDS)
+        : null;
+      const resolvedUrl = isStoredPath ? signedUrl || '' : filePath;
 
       return {
         messageId: row.message_id,
         id: row.id,
         type: row.file_type as 'image' | 'video' | 'audio',
         url: resolvedUrl,
+        filePath: isStoredPath ? filePath : undefined,
+        signedUrlExpiresAt: signedUrl
+          ? Date.now() + ATTACHMENT_SIGNED_URL_TTL_SECONDS * 1000
+          : undefined,
         name: row.original_filename || 'Attachment',
         sizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
         durationSeconds: row.duration_seconds ? Number(row.duration_seconds) : undefined,
@@ -428,16 +434,33 @@ export const ChatService = {
           waveform: att.waveform || null,
         }));
 
-        const { data: attData } = await supabase
+        const { data: attData, error: attError } = await supabase
           .from('attachments')
           .insert(attachmentInserts)
           .select('*');
+
+        if (attError) {
+          // Remove orphaned blank message so a failed attachment never leaves an empty bubble
+          if (!text.trim()) {
+            try {
+              await supabase.from('messages').delete().eq('id', newMsg.id).eq('sender_id', senderId);
+            } catch {
+              // Best-effort cleanup
+            }
+          }
+          return {
+            message: null,
+            error: formatChatError(attError, 'Attachment could not be saved to this conversation.'),
+          };
+        }
 
         if (attData) {
           savedAttachments = attData.map((row, idx) => ({
             id: row.id,
             type: row.file_type as 'image' | 'video' | 'audio',
             url: attachments[idx]?.url || row.file_path,
+            filePath: row.file_path && !isDirectMediaUrl(row.file_path) ? row.file_path : undefined,
+            signedUrlExpiresAt: attachments[idx]?.signedUrlExpiresAt,
             name: row.original_filename || 'Attachment',
             sizeBytes: Number(row.file_size_bytes),
             durationSeconds: row.duration_seconds ? Number(row.duration_seconds) : undefined,
@@ -481,6 +504,47 @@ export const ChatService = {
       return { message, error: null };
     } catch (err: any) {
       return { message: null, error: err.message || 'Failed to send message' };
+    }
+  },
+
+  /**
+   * Subscribe to new conversations and preview updates for this user without page refresh.
+   */
+  subscribeToUserConversations(
+    userId: string,
+    onChange: () => void
+  ): RealtimeChannel | null {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured() || !supabase || !userId) {
+      return null;
+    }
+
+    try {
+      return supabase
+        .channel(`user-conversations-${userId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'conversation_participants',
+            filter: `user_id=eq.${userId}`,
+          },
+          () => onChange()
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'conversations',
+          },
+          () => onChange()
+        )
+        .subscribe();
+    } catch (e) {
+      console.warn('[ChatService] User conversation subscription error:', e);
+      return null;
     }
   },
 
@@ -576,6 +640,23 @@ export const ChatService = {
             const oldRecord = payload.old as any;
             if (oldRecord?.id) {
               callbacks.onMessageDelete?.(oldRecord.id);
+            }
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'attachments',
+          },
+          async (payload) => {
+            const raw = payload.new as any;
+            if (!raw?.message_id) return;
+            const resolved = await resolveAttachmentRows([raw]);
+            if (resolved.length > 0) {
+              const { messageId, ...att } = resolved[0];
+              callbacks.onAttachmentInsert?.(messageId, att);
             }
           }
         )

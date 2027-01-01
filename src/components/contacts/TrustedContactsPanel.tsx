@@ -76,7 +76,6 @@ export const TrustedContactsPanel: React.FC = () => {
 
   const isActive = currentUser.status === 'active';
   const incomingPending = contacts.filter((c) => c.status === 'pending' && c.direction === 'incoming');
-  const outgoingPending = contacts.filter((c) => c.status === 'pending' && c.direction === 'outgoing');
   const acceptedContacts = contacts.filter((c) => c.status === 'accepted');
 
   const handleSendRequest = async (e: React.FormEvent) => {
@@ -307,6 +306,9 @@ export const TrustedContactsPanel: React.FC = () => {
           {busyKey === 'send' ? 'Sending...' : 'Send Trusted Contact Request'}
         </button>
       </form>
+      <p className="section-note" style={{ marginTop: '-0.85rem', marginBottom: '1rem' }}>
+        For recipient privacy, outgoing pending requests stay hidden until the other person accepts.
+      </p>
 
       {/* Incoming Pending Requests */}
       <div className="group-members-section" style={{ marginBottom: '1rem' }}>
@@ -363,40 +365,6 @@ export const TrustedContactsPanel: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* Outgoing Pending Requests */}
-      {outgoingPending.length > 0 && (
-        <div className="group-members-section" style={{ marginBottom: '1rem' }}>
-          <h4>Sent Requests ({outgoingPending.length})</h4>
-          <div className="available-members-list">
-            {outgoingPending.map((item) => (
-              <div key={item.id} className="available-member-row">
-                <div className="member-meta">
-                  <Avatar
-                    name={item.peerName}
-                    avatarBg={item.peerAvatarBg}
-                    avatarUrl={item.peerAvatarUrl}
-                    className="member-mini-avatar"
-                  />
-                  <div>
-                    <span className="member-row-name">{item.peerName}</span>
-                    <span className="member-row-email">Awaiting acceptance</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn-action btn-secondary"
-                  onClick={() => handleRemove(item)}
-                  disabled={busyKey !== null}
-                  aria-label={`Cancel request to ${item.peerName}`}
-                >
-                  Cancel
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Accepted Trusted Contacts */}
       <div className="group-members-section" style={{ marginBottom: '1rem' }}>

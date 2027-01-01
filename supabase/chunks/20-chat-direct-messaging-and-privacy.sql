@@ -1,37 +1,36 @@
 -- ==============================================================================
--- PrivateCircle Step 1 (Hardened): Direct Messaging, Storage, Contacts & Privacy
+-- PrivateCircle Step 1 (Final Hardened): Direct Messaging, Storage, Contacts,
+-- Location Scope, Realtime & Privacy
 -- ==============================================================================
 -- STATUS: PROPOSAL FOR REVIEW ONLY — DO NOT APPLY AUTOMATICALLY TO PRODUCTION.
 --
--- Fixes all independent audit blockers in order:
---   1. Removes unconditional admin override from conversation participant
---      management (`can_manage_conversation_participants` is group-creator only).
---   2. Fixes CRITICAL `storage.objects` (`attachments` bucket) SELECT policy
---      (previously `bucket_id = 'attachments'` for ANY authenticated user!).
---      Restricts SELECT to active owner, authorized unblocked conversation
---      participants, or authorized memory viewers — zero admin bypass.
---      Adds `is_active_user()` to attachments INSERT/DELETE and single-folder
---      check on INSERT.
---   3. Enforces `is_active_user()` and bidirectional block restrictions across
---      messages (INSERT/UPDATE), attachments (INSERT), message_reactions
---      (INSERT), storage attachment reads, and direct conversation creation.
---   4. Restricts `public.messages` UPDATE to `(text, is_edited, updated_at)`
---      via BOTH column-level GRANT AND a `BEFORE UPDATE` immutability trigger
---      guarding `id`, `conversation_id`, `sender_id`, `reply_to_id`,
---      `reply_to_preview`, and `created_at`.
---   5. Adds privacy-safe trusted-contact & block RPCs (no directory enumeration):
---      `request_trusted_contact_by_email(text)`, `list_my_trusted_contacts()`,
---      `list_my_blocked_users()` (reuses live `accept_trusted_contact_request`,
---      `reject_trusted_contact_request`, `trusted_contacts`, `user_blocks`, and
---      `private.revoke_relationships_on_user_block()`).
---   6. Fixes conversation previews on message INSERT, UPDATE, and DELETE (plus
---      attachment INSERT/DELETE) via `private.sync_conversation_last_message()`.
---   7. Keeps `admin_directory`, `circle_directory`, and `shared_locations`
---      locked to `authenticated` (no PUBLIC/anon access) and explicitly revokes
---      `PUBLIC, anon, service_role` on user-scoped `public` RPCs and
---      `PUBLIC, anon, authenticated, service_role` on all `private.*` helpers.
---   8. Preserves existing conversations, messages, profiles, invitations,
---      couple_connections, trusted_contacts, and user_blocks.
+-- Final privacy corrections on top of commit 639ada8:
+--   1. Server-side storage object ownership triggers on `public.attachments`
+--      and `public.memories` (`private.verify_attachment_object_ownership`,
+--      `private.verify_memory_object_ownership`) prevent linking another user's
+--      file path (or bypassing Storage RLS via Supabase object URLs).
+--   2. Trusted-contact identity privacy: requesters CANNOT see recipient
+--      profile info (or even UUID/row existence) on outgoing pending/rejected
+--      requests — enforced in BOTH `list_my_trusted_contacts()` AND direct
+--      `public.trusted_contacts` RLS (`SELECT`/`DELETE`), with direct `INSERT`
+--      revoked from `authenticated`.
+--   3. Attachment signed-URL exposure window reduced in frontend from 7 days
+--      to 5 minutes (300s) with automatic renewal; blocking revokes future
+--      issuance/renewal immediately (previously issued bearer URLs expire
+--      naturally within <= 5 minutes).
+--   4. `public.can_send_in_conversation(uuid)` enforces that removed trusted
+--      contacts can NO LONGER send/edit messages, attach files, or react in
+--      direct chats unless another authorized connection remains (connected
+--      couple partner or active admin relationship).
+--   5. Adds `public.conversation_participants` and `public.attachments` to
+--      `supabase_realtime` so new conversations and attachments arrive live
+--      without refreshing.
+--   6. Fixes `public.shared_locations` so `partner` / `partner_and_admin`
+--      sharing requires `couple_connections.status = 'connected'` ONLY —
+--      ordinary `trusted_contacts` are strictly excluded.
+--   7. Retains zero admin bypass into private chats/attachments/events,
+--      column-level + trigger-guarded `messages` updates, and preview sync
+--      on INSERT/UPDATE/DELETE of messages and INSERT/DELETE of attachments.
 -- ==============================================================================
 
 -- 1) Ensure RLS is enabled on all affected tables
@@ -122,8 +121,59 @@ REVOKE ALL ON TABLE public.admin_directory FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.admin_directory TO authenticated;
 REVOKE ALL ON TABLE public.circle_directory FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.circle_directory TO authenticated;
+
+-- Fix `public.shared_locations`: partner-only sharing MUST require an active
+-- connected couple relationship, NOT an ordinary accepted trusted contact.
+CREATE OR REPLACE VIEW public.shared_locations
+WITH (security_barrier = true)
+AS
+  SELECT
+    p.id,
+    p.name,
+    p.avatar_bg,
+    jsonb_build_object(
+      'enabled', p.location_settings -> 'enabled',
+      'duration', p.location_settings -> 'duration',
+      'audience', p.location_settings -> 'audience'
+    ) AS location_settings
+  FROM public.profiles p
+  WHERE public.is_active_user()
+    AND p.status = 'active'
+    AND (
+      p.id = (SELECT auth.uid())
+      OR (
+        (p.location_settings ->> 'enabled') = 'true'
+        AND NOT public.is_blocked_either_way((SELECT auth.uid()), p.id)
+        AND (
+          (
+            (p.location_settings ->> 'audience') IN ('partner', 'partner_and_admin')
+            AND EXISTS (
+              SELECT 1
+              FROM public.couple_connections cc
+              WHERE cc.status = 'connected'
+                AND cc.user1_id IS NOT NULL
+                AND cc.user2_id IS NOT NULL
+                AND cc.user1_id <> cc.user2_id
+                AND (
+                  (cc.user1_id = (SELECT auth.uid()) AND cc.user2_id = p.id)
+                  OR (cc.user2_id = (SELECT auth.uid()) AND cc.user1_id = p.id)
+                )
+            )
+          )
+          OR (
+            (p.location_settings ->> 'audience') = 'partner_and_admin'
+            AND public.is_admin()
+          )
+        )
+      )
+    );
 REVOKE ALL ON TABLE public.shared_locations FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.shared_locations TO authenticated;
+
+-- Restrict direct `public.trusted_contacts` table access so outgoing pending
+-- requests never leak recipient UUID/existence before mutual acceptance.
+REVOKE ALL ON TABLE public.trusted_contacts FROM PUBLIC, anon, authenticated;
+GRANT SELECT, DELETE ON TABLE public.trusted_contacts TO authenticated;
 
 -- 4) Helper functions for chat privacy (NO admin bypass into private chats)
 
@@ -192,6 +242,46 @@ $$;
 REVOKE ALL ON FUNCTION public.is_direct_conversation_blocked(uuid) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.is_direct_conversation_blocked(uuid) TO authenticated;
 
+-- Enforces active user, membership, no block, AND continued authorized relationship
+-- (accepted trusted contact, connected couple partner, or active admin) for direct chats.
+CREATE OR REPLACE FUNCTION public.can_send_in_conversation(p_conversation_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT public.is_active_user()
+     AND public.is_conversation_participant(p_conversation_id)
+     AND EXISTS (
+       SELECT 1
+       FROM public.conversations c
+       WHERE c.id = p_conversation_id
+         AND (
+           c.type = 'group'
+           OR (
+             c.type = 'direct'
+             AND NOT public.is_direct_conversation_blocked(c.id)
+             AND EXISTS (
+               SELECT 1
+               FROM public.conversation_participants other
+               JOIN public.profiles op ON op.id = other.user_id
+               WHERE other.conversation_id = c.id
+                 AND other.user_id <> (SELECT auth.uid())
+                 AND op.status = 'active'
+                 AND (
+                   public.is_connected_peer(other.user_id)
+                   OR public.is_admin()
+                   OR op.role = 'admin'
+                 )
+             )
+           )
+         )
+     );
+$$;
+REVOKE ALL ON FUNCTION public.can_send_in_conversation(uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.can_send_in_conversation(uuid) TO authenticated;
+
 -- 5) Explicitly drop ALL existing permissive policies on chat tables & install hardened replacements
 
 -- public.conversations
@@ -247,25 +337,19 @@ USING (public.is_active_user() AND public.is_conversation_participant(conversati
 CREATE POLICY "Participants can send messages"
 ON public.messages FOR INSERT TO authenticated
 WITH CHECK (
-  public.is_active_user()
-  AND sender_id = (SELECT auth.uid())
-  AND public.is_conversation_participant(conversation_id)
-  AND NOT public.is_direct_conversation_blocked(conversation_id)
+  sender_id = (SELECT auth.uid())
+  AND public.can_send_in_conversation(conversation_id)
 );
 
 CREATE POLICY "Senders can edit own messages"
 ON public.messages FOR UPDATE TO authenticated
 USING (
-  public.is_active_user()
-  AND sender_id = (SELECT auth.uid())
-  AND public.is_conversation_participant(conversation_id)
-  AND NOT public.is_direct_conversation_blocked(conversation_id)
+  sender_id = (SELECT auth.uid())
+  AND public.can_send_in_conversation(conversation_id)
 )
 WITH CHECK (
-  public.is_active_user()
-  AND sender_id = (SELECT auth.uid())
-  AND public.is_conversation_participant(conversation_id)
-  AND NOT public.is_direct_conversation_blocked(conversation_id)
+  sender_id = (SELECT auth.uid())
+  AND public.can_send_in_conversation(conversation_id)
 );
 
 CREATE POLICY "Senders can delete own messages"
@@ -299,13 +383,14 @@ ON public.attachments FOR INSERT TO authenticated
 WITH CHECK (
   public.is_active_user()
   AND uploaded_by = (SELECT auth.uid())
+  AND (storage.foldername(file_path))[1] = (SELECT auth.uid())::text
+  AND array_length(storage.foldername(file_path), 1) = 1
   AND EXISTS (
     SELECT 1
     FROM public.messages m
     WHERE m.id = attachments.message_id
       AND m.sender_id = (SELECT auth.uid())
-      AND public.is_conversation_participant(m.conversation_id)
-      AND NOT public.is_direct_conversation_blocked(m.conversation_id)
+      AND public.can_send_in_conversation(m.conversation_id)
   )
 );
 
@@ -349,8 +434,7 @@ WITH CHECK (
     SELECT 1
     FROM public.messages m
     WHERE m.id = message_reactions.message_id
-      AND public.is_conversation_participant(m.conversation_id)
-      AND NOT public.is_direct_conversation_blocked(m.conversation_id)
+      AND public.can_send_in_conversation(m.conversation_id)
   )
 );
 
@@ -364,6 +448,35 @@ USING (
     FROM public.messages m
     WHERE m.id = message_reactions.message_id
       AND public.is_conversation_participant(m.conversation_id)
+  )
+);
+
+-- public.trusted_contacts: hide outgoing pending/rejected rows from requester
+-- so email/UUID probing cannot disclose recipient identity before acceptance.
+DROP POLICY IF EXISTS "Active users can send pending trusted contact requests" ON public.trusted_contacts;
+DROP POLICY IF EXISTS "Participants can view their trusted contact requests" ON public.trusted_contacts;
+DROP POLICY IF EXISTS "Participants can remove trusted contact requests" ON public.trusted_contacts;
+DROP POLICY IF EXISTS "Participants can view accepted or incoming trusted contacts" ON public.trusted_contacts;
+DROP POLICY IF EXISTS "Participants can remove accepted or incoming trusted contacts" ON public.trusted_contacts;
+
+CREATE POLICY "Participants can view accepted or incoming trusted contacts"
+ON public.trusted_contacts FOR SELECT TO authenticated
+USING (
+  public.is_active_user()
+  AND NOT public.is_blocked_either_way(requester_id, recipient_id)
+  AND (
+    (status = 'accepted' AND (requester_id = (SELECT auth.uid()) OR recipient_id = (SELECT auth.uid())))
+    OR (status = 'pending' AND recipient_id = (SELECT auth.uid()))
+  )
+);
+
+CREATE POLICY "Participants can remove accepted or incoming trusted contacts"
+ON public.trusted_contacts FOR DELETE TO authenticated
+USING (
+  public.is_active_user()
+  AND (
+    (status = 'accepted' AND (requester_id = (SELECT auth.uid()) OR recipient_id = (SELECT auth.uid())))
+    OR (status = 'pending' AND recipient_id = (SELECT auth.uid()))
   )
 );
 
@@ -421,7 +534,101 @@ USING (
   bucket_id = 'attachments'
   AND public.is_active_user()
   AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
+  AND (owner IS NULL OR owner = (SELECT auth.uid()) OR owner_id = (SELECT auth.uid())::text)
 );
+
+-- 6b) Server-side storage object ownership verification triggers for messages & memories
+--     Prevents linking another user's storage object path (or bypassing RLS via object URLs).
+CREATE OR REPLACE FUNCTION private.verify_attachment_object_ownership()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND (
+    NEW.file_path IS DISTINCT FROM OLD.file_path
+    OR NEW.uploaded_by IS DISTINCT FROM OLD.uploaded_by
+    OR NEW.message_id IS DISTINCT FROM OLD.message_id
+  ) THEN
+    RAISE EXCEPTION 'Attachment ownership and object path cannot be changed' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.file_path IS NULL
+     OR btrim(NEW.file_path) = ''
+     OR NEW.file_path ~* '^(https?|data|blob):'
+     OR (storage.foldername(NEW.file_path))[1] IS DISTINCT FROM NEW.uploaded_by::text
+     OR array_length(storage.foldername(NEW.file_path), 1) IS DISTINCT FROM 1
+     OR NOT EXISTS (
+       SELECT 1
+       FROM storage.objects o
+       WHERE o.bucket_id = 'attachments'
+         AND o.name = NEW.file_path
+         AND (o.owner = NEW.uploaded_by OR o.owner_id = NEW.uploaded_by::text)
+     ) THEN
+    RAISE EXCEPTION 'Attachment must reference a storage file owned by the uploader'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.verify_attachment_object_ownership() FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trg_attachments_verify_object_ownership ON public.attachments;
+CREATE TRIGGER trg_attachments_verify_object_ownership
+  BEFORE INSERT OR UPDATE ON public.attachments
+  FOR EACH ROW
+  EXECUTE FUNCTION private.verify_attachment_object_ownership();
+
+CREATE OR REPLACE FUNCTION private.verify_memory_object_ownership()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.uploaded_by IS DISTINCT FROM OLD.uploaded_by THEN
+    RAISE EXCEPTION 'Memory owner cannot be changed' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.url IS NULL OR btrim(NEW.url) = '' THEN
+    RAISE EXCEPTION 'Memory media reference is required';
+  END IF;
+
+  -- Block referencing Supabase Storage object endpoints via raw URLs
+  IF lower(NEW.url) LIKE '%/storage/v1/object/%' THEN
+    RAISE EXCEPTION 'Use storage object paths owned by the uploader, not raw storage URLs'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- Storage path references (non-https external URLs) must exist in `attachments` and belong to uploaded_by
+  IF NEW.url !~* '^https://' THEN
+    IF NEW.url ~* '^(http|data|blob):'
+       OR (storage.foldername(NEW.url))[1] IS DISTINCT FROM NEW.uploaded_by::text
+       OR array_length(storage.foldername(NEW.url), 1) IS DISTINCT FROM 1
+       OR NOT EXISTS (
+         SELECT 1
+         FROM storage.objects o
+         WHERE o.bucket_id = 'attachments'
+           AND o.name = NEW.url
+           AND (o.owner = NEW.uploaded_by OR o.owner_id = NEW.uploaded_by::text)
+       ) THEN
+      RAISE EXCEPTION 'Memory must reference a storage file owned by the uploader'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.verify_memory_object_ownership() FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trg_memories_verify_object_ownership ON public.memories;
+CREATE TRIGGER trg_memories_verify_object_ownership
+  BEFORE INSERT OR UPDATE ON public.memories
+  FOR EACH ROW
+  EXECUTE FUNCTION private.verify_memory_object_ownership();
 
 -- 7) Defense-in-depth trigger: forbid modifying protected message metadata columns
 CREATE OR REPLACE FUNCTION private.guard_message_update()
@@ -934,7 +1141,10 @@ BEGIN
   FROM public.trusted_contacts tc
   JOIN public.profiles p
     ON p.id = CASE WHEN tc.requester_id = v_caller THEN tc.recipient_id ELSE tc.requester_id END
-  WHERE (tc.requester_id = v_caller OR tc.recipient_id = v_caller)
+  WHERE (
+    (tc.status = 'accepted' AND (tc.requester_id = v_caller OR tc.recipient_id = v_caller))
+    OR (tc.status = 'pending' AND tc.recipient_id = v_caller)
+  )
     AND p.status = 'active'
     AND NOT EXISTS (
       SELECT 1 FROM public.user_blocks b
@@ -946,6 +1156,27 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.list_my_trusted_contacts() FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.list_my_trusted_contacts() TO authenticated;
+
+-- 12) Enable Realtime delivery for new conversations and newly attached media
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'conversation_participants'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.conversation_participants;
+    END IF;
+
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'attachments'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.attachments;
+    END IF;
+  END IF;
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.list_my_blocked_users()
 RETURNS TABLE (

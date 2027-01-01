@@ -1,8 +1,107 @@
-import React, { useState } from 'react';
-import { Message, User } from '../../types';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Attachment, Message, User } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { MediaStorageService, ATTACHMENT_SIGNED_URL_TTL_SECONDS } from '../../services/mediaStorageService';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import { Avatar } from '../common/Avatar';
+
+const RENEW_BEFORE_EXPIRY_MS = 30_000;
+
+const AttachmentMedia: React.FC<{ att: Attachment; isMine: boolean }> = ({ att, isMine }) => {
+  const [resolvedUrl, setResolvedUrl] = useState(att.url);
+  const [expiresAt, setExpiresAt] = useState<number | undefined>(att.signedUrlExpiresAt);
+  const [unavailable, setUnavailable] = useState(false);
+  const retriedRef = useRef(false);
+
+  useEffect(() => {
+    setResolvedUrl(att.url);
+    setExpiresAt(att.signedUrlExpiresAt);
+    setUnavailable(!att.url && !att.filePath);
+    retriedRef.current = false;
+  }, [att.url, att.signedUrlExpiresAt, att.filePath]);
+
+  const renewSignedUrl = useCallback(async () => {
+    if (!att.filePath) {
+      setUnavailable(true);
+      return;
+    }
+    const freshUrl = await MediaStorageService.getSignedUrl(
+      att.filePath,
+      ATTACHMENT_SIGNED_URL_TTL_SECONDS
+    );
+    if (!freshUrl) {
+      setUnavailable(true);
+      return;
+    }
+    setUnavailable(false);
+    setResolvedUrl(freshUrl);
+    setExpiresAt(Date.now() + ATTACHMENT_SIGNED_URL_TTL_SECONDS * 1000);
+  }, [att.filePath]);
+
+  useEffect(() => {
+    if (!att.filePath || !expiresAt) return;
+    const delayMs = Math.max(5_000, expiresAt - Date.now() - RENEW_BEFORE_EXPIRY_MS);
+    const timer = window.setTimeout(() => {
+      void renewSignedUrl();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [att.filePath, expiresAt, renewSignedUrl]);
+
+  const handleMediaError = () => {
+    if (att.filePath && !retriedRef.current) {
+      retriedRef.current = true;
+      void renewSignedUrl();
+      return;
+    }
+    setUnavailable(true);
+  };
+
+  if (unavailable || !resolvedUrl) {
+    return (
+      <div className="bubble-attachment-unavailable" role="status">
+        <span>🔒 Attachment unavailable or expired</span>
+      </div>
+    );
+  }
+
+  if (att.type === 'audio') {
+    return (
+      <VoiceNotePlayer
+        url={resolvedUrl}
+        durationSeconds={att.durationSeconds}
+        waveform={att.waveform}
+        isMine={isMine}
+      />
+    );
+  }
+
+  if (att.type === 'image') {
+    return (
+      <>
+        <img
+          src={resolvedUrl}
+          alt={att.name}
+          className="bubble-attachment-img"
+          loading="lazy"
+          onError={handleMediaError}
+        />
+        <span className="bubble-attachment-label">📸 Photo</span>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <video
+        src={resolvedUrl}
+        controls
+        className="bubble-attachment-video"
+        onError={handleMediaError}
+      />
+      <span className="bubble-attachment-label">🎬 Short Video (&lt;60s)</span>
+    </>
+  );
+};
 
 interface MessageBubbleProps {
   message: Message;
@@ -84,33 +183,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <div className="bubble-attachments-container">
               {message.attachments.map((att) => (
                 <div key={att.id} className="bubble-attachment-item">
-                  {att.type === 'audio' ? (
-                    <VoiceNotePlayer
-                      url={att.url}
-                      durationSeconds={att.durationSeconds}
-                      waveform={att.waveform}
-                      isMine={isMine}
-                    />
-                  ) : att.type === 'image' ? (
-                    <>
-                      <img
-                        src={att.url}
-                        alt={att.name}
-                        className="bubble-attachment-img"
-                        loading="lazy"
-                      />
-                      <span className="bubble-attachment-label">📸 Photo</span>
-                    </>
-                  ) : (
-                    <>
-                      <video
-                        src={att.url}
-                        controls
-                        className="bubble-attachment-video"
-                      />
-                      <span className="bubble-attachment-label">🎬 Short Video (&lt;60s)</span>
-                    </>
-                  )}
+                  <AttachmentMedia att={att} isMine={isMine} />
                 </div>
               ))}
             </div>

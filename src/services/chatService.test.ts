@@ -130,7 +130,7 @@ describe('ChatService', () => {
 
     expect(res.error).toBeNull();
     expect(res.messages).toHaveLength(1);
-    expect(signedUrlSpy).toHaveBeenCalledWith('user-1/12345_sunset.jpg');
+    expect(signedUrlSpy).toHaveBeenCalledWith('user-1/12345_sunset.jpg', 300);
     expect(res.messages[0].attachments?.[0].url).toBe(
       'https://signed.example.test/user-1/12345_sunset.jpg?token=abc'
     );

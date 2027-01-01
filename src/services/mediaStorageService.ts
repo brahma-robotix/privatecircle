@@ -1,6 +1,28 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { Attachment } from '../types';
 
+/**
+ * Short-lived TTL for private attachment signed URLs (5 minutes).
+ *
+ * Security note on blocking/removal:
+ * Supabase Storage signed URLs are self-contained bearer JWTs. A URL that was
+ * already issued before a user was blocked remains usable until its TTL expires
+ * (it cannot be individually revoked without rotating project signing secrets
+ * or deleting the object). Keeping TTL at 300s (instead of 7 days) reduces
+ * residual exposure by 99.95%; RLS immediately blocks issuing or renewing any
+ * new signed URLs once a block or contact removal takes effect.
+ */
+export const ATTACHMENT_SIGNED_URL_TTL_SECONDS = 300;
+const MIN_SIGNED_URL_TTL_SECONDS = 60;
+const MAX_SIGNED_URL_TTL_SECONDS = 900;
+
+export function clampSignedUrlTtl(seconds?: number): number {
+  const value = typeof seconds === 'number' && Number.isFinite(seconds)
+    ? Math.floor(seconds)
+    : ATTACHMENT_SIGNED_URL_TTL_SECONDS;
+  return Math.min(MAX_SIGNED_URL_TTL_SECONDS, Math.max(MIN_SIGNED_URL_TTL_SECONDS, value));
+}
+
 export interface UploadAttachmentOptions {
   durationSeconds?: number;
   waveform?: number[];
@@ -71,10 +93,11 @@ export const MediaStorageService = {
         return { attachment: null, error: uploadError.message };
       }
 
-      // Generate a 7-day secure signed URL
+      // Generate a short-lived signed URL (5 minutes) with automatic client renewal
+      const ttlSeconds = clampSignedUrlTtl(ATTACHMENT_SIGNED_URL_TTL_SECONDS);
       const { data: signedData, error: signedError } = await supabase.storage
         .from('attachments')
-        .createSignedUrl(filePath, 60 * 60 * 24 * 7);
+        .createSignedUrl(filePath, ttlSeconds);
 
       if (signedError || !signedData?.signedUrl) {
         return { attachment: null, error: signedError?.message || 'Failed to generate signed URL' };
@@ -85,6 +108,7 @@ export const MediaStorageService = {
         type: fileType,
         url: signedData.signedUrl,
         filePath: uploadData.path,
+        signedUrlExpiresAt: Date.now() + ttlSeconds * 1000,
         name: sanitizedFilename,
         sizeBytes: file.size,
         durationSeconds: options?.durationSeconds,
@@ -98,18 +122,22 @@ export const MediaStorageService = {
   },
 
   /**
-   * Refreshes a signed URL for an existing file path in the attachments bucket
+   * Issues a short-lived signed URL (default 5 min, clamped 60s–900s) for a private attachment path.
    */
-  async getSignedUrl(filePath: string, expiresIn = 60 * 60 * 24 * 7): Promise<string | null> {
+  async getSignedUrl(
+    filePath: string,
+    expiresIn = ATTACHMENT_SIGNED_URL_TTL_SECONDS
+  ): Promise<string | null> {
     const supabase = getSupabaseClient();
     if (!isSupabaseConfigured() || !supabase) {
       return null;
     }
 
     try {
+      const ttlSeconds = clampSignedUrlTtl(expiresIn);
       const { data, error } = await supabase.storage
         .from('attachments')
-        .createSignedUrl(filePath, expiresIn);
+        .createSignedUrl(filePath, ttlSeconds);
 
       if (error || !data?.signedUrl) {
         return null;

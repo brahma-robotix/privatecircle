@@ -144,10 +144,20 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
       }
     );
 
+    const convChannel = ChatService.subscribeToUserConversations(currentUser.id, () => {
+      if (isMounted) {
+        void refreshConversations();
+      }
+    });
+
     return () => {
       isMounted = false;
+      if (convChannel) {
+        const client = getSupabaseClient();
+        client?.removeChannel(convChannel);
+      }
     };
-  }, [authMode, currentUser?.id, isTestEnv, useSupabaseState]);
+  }, [authMode, currentUser?.id, isTestEnv, refreshConversations, useSupabaseState]);
 
   // Sync messages and subscribe to Realtime updates for active conversation
   useEffect(() => {
@@ -231,6 +241,37 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
                     ...c,
                     lastMessage: preview.lastMessage,
                     lastMessageTimestamp: preview.lastMessageTimestamp,
+                  }
+                : c
+            )
+          );
+          return {
+            ...prev,
+            [activeConversationId]: nextList,
+          };
+        });
+      },
+      onAttachmentInsert: (messageId, attachment) => {
+        if (!isMounted) return;
+        setMessages((prev) => {
+          const currentList = prev[activeConversationId] || [];
+          if (!currentList.some((m) => m.id === messageId)) {
+            return prev;
+          }
+          const nextList = currentList.map((m) => {
+            if (m.id !== messageId) return m;
+            const existing = m.attachments || [];
+            if (existing.some((a) => a.id === attachment.id)) return m;
+            return { ...m, attachments: [...existing, attachment] };
+          });
+          const preview = computeConversationPreview(nextList);
+          setConversations((cPrev) =>
+            cPrev.map((c) =>
+              c.id === activeConversationId
+                ? {
+                    ...c,
+                    lastMessage: preview.lastMessage,
+                    lastMessageTimestamp: preview.lastMessageTimestamp ?? c.lastMessageTimestamp,
                   }
                 : c
             )
@@ -474,17 +515,21 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
       replyTo: resolvedReply,
     };
 
+    const previousMessages = messages[conversationId] || [];
+    const previousConv = conversations.find((c) => c.id === conversationId);
+
     setMessages((prev) => ({
       ...prev,
       [conversationId]: [...(prev[conversationId] || []), newMessage],
     }));
 
-    // Auto-archive photo/video chat attachments into the Memories Vault
-    if (attachments && attachments.length > 0) {
+    const archiveAttachmentsToMemories = (savedAtts?: Attachment[]) => {
+      const source = savedAtts || attachments;
+      if (!source || source.length === 0) return;
       const targetConv = conversations.find((c) => c.id === conversationId);
       const isPartnerConv =
         conversationId === 'conv-alex-maya' || targetConv?.type === 'direct';
-      attachments.forEach((att) => {
+      source.forEach((att) => {
         if (att.type === 'image' || att.type === 'video') {
           addMemory({
             type: att.type,
@@ -499,6 +544,11 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
           });
         }
       });
+    };
+
+    // Only archive immediately in mock mode; in Supabase mode wait until DB insert succeeds!
+    if (authMode !== 'supabase') {
+      archiveAttachmentsToMemories();
     }
 
     setReplyingToMessage(null);
@@ -530,8 +580,21 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
         if (error) {
           setMessages((prev) => ({
             ...prev,
-            [conversationId]: (prev[conversationId] || []).filter((m) => m.id !== newMessage.id),
+            [conversationId]: previousMessages,
           }));
+          if (previousConv) {
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === conversationId
+                  ? {
+                      ...c,
+                      lastMessage: previousConv.lastMessage,
+                      lastMessageTimestamp: previousConv.lastMessageTimestamp,
+                    }
+                  : c
+              )
+            );
+          }
           setChatError(`Message could not be sent: ${error}`);
           console.warn('[ChatContext] Supabase message sync warning:', error);
         } else if (message) {
@@ -543,6 +606,7 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
               [conversationId]: currentList.map((m) => (m.id === newMessage.id ? message : m)),
             };
           });
+          archiveAttachmentsToMemories(message.attachments);
         }
       });
     }

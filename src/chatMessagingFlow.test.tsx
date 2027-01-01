@@ -2,11 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ChatService, formatChatError } from './services/chatService';
 import { ContactsService } from './services/contactsService';
+import {
+  MediaStorageService,
+  ATTACHMENT_SIGNED_URL_TTL_SECONDS,
+  clampSignedUrlTtl,
+} from './services/mediaStorageService';
 import * as supabaseClientModule from './services/supabaseClient';
 import sql20 from '../supabase/chunks/20-chat-direct-messaging-and-privacy.sql?raw';
 import { Sidebar } from './components/chat/Sidebar';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { ChatArea } from './components/chat/ChatArea';
+import { MessageBubble } from './components/chat/MessageBubble';
 import { TrustedContactsPanel } from './components/contacts/TrustedContactsPanel';
 import { useApp } from './context/AppContext';
 import { Conversation, Message, User } from './types';
@@ -370,6 +376,16 @@ describe('Step 1: PrivateCircle Direct Messaging & Privacy (Mocked Client + Stat
       expect(sql20).toContain('REVOKE ALL ON FUNCTION private.sync_conversation_last_message(uuid) FROM PUBLIC, anon, authenticated, service_role;');
       expect(sql20).toContain('REVOKE ALL ON FUNCTION private.trg_messages_sync_preview() FROM PUBLIC, anon, authenticated, service_role;');
       expect(sql20).toContain('REVOKE ALL ON FUNCTION private.trg_attachments_sync_preview() FROM PUBLIC, anon, authenticated, service_role;');
+      expect(sql20).toContain('REVOKE ALL ON FUNCTION private.verify_attachment_object_ownership() FROM PUBLIC, anon, authenticated, service_role;');
+      expect(sql20).toContain('REVOKE ALL ON FUNCTION private.verify_memory_object_ownership() FROM PUBLIC, anon, authenticated, service_role;');
+      expect(sql20).toContain('REVOKE ALL ON FUNCTION public.can_send_in_conversation(uuid) FROM PUBLIC, anon, service_role;');
+      expect(sql20).toContain('REVOKE ALL ON TABLE public.trusted_contacts FROM PUBLIC, anon, authenticated;');
+      expect(sql20).toContain('ALTER PUBLICATION supabase_realtime ADD TABLE public.conversation_participants;');
+      expect(sql20).toContain('ALTER PUBLICATION supabase_realtime ADD TABLE public.attachments;');
+      // shared_locations must NOT grant partner-only access to trusted_contacts
+      const slStart = sql20.indexOf('CREATE OR REPLACE VIEW public.shared_locations');
+      const slEnd = sql20.indexOf('REVOKE ALL ON TABLE public.shared_locations');
+      expect(sql20.slice(slStart, slEnd)).not.toContain('trusted_contacts');
       // Explicit RLS enable + pre-flight duplicate guard + column-level message UPDATE
       expect(sql20).toContain('ALTER TABLE public.conversations ENABLE ROW LEVEL SECURITY;');
       expect(sql20).toContain('ALTER TABLE public.message_reactions ENABLE ROW LEVEL SECURITY;');
@@ -503,6 +519,9 @@ describe('Step 1: PrivateCircle Direct Messaging & Privacy (Mocked Client + Stat
       render(<TrustedContactsPanel />);
 
       await waitFor(() => expect(screen.getByText('Member C')).toBeDefined());
+      // Outgoing pending identity privacy note is shown; no Sent Requests section leaks recipients
+      expect(screen.getByText(/outgoing pending requests stay hidden/i)).toBeDefined();
+      expect(screen.queryByText(/Sent Requests/i)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: /Accept request from Member C/i }));
       await waitFor(() => expect(acceptSpy).toHaveBeenCalledWith('req-in'));
 
@@ -514,6 +533,172 @@ describe('Step 1: PrivateCircle Direct Messaging & Privacy (Mocked Client + Stat
 
       fireEvent.click(screen.getByRole('button', { name: /Unblock Blocked User/i }));
       await waitFor(() => expect(unblockSpy).toHaveBeenCalledWith(memberA.id, 'blocked-1'));
+    });
+  });
+
+  describe('5. Final Privacy Regression Tests (Signed URLs, Realtime, Attachment Error Cleanup)', () => {
+    it('uses 5-minute (300s) short-lived attachment signed URLs and clamps excessive TTL values', async () => {
+      expect(ATTACHMENT_SIGNED_URL_TTL_SECONDS).toBe(300);
+      expect(clampSignedUrlTtl(60 * 60 * 24 * 7)).toBe(900);
+      expect(clampSignedUrlTtl(10)).toBe(60);
+
+      const createSignedUrl = vi.fn().mockResolvedValue({
+        data: { signedUrl: 'https://signed.example.test/short.jpg' },
+        error: null,
+      });
+      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({
+        storage: { from: vi.fn().mockReturnValue({ createSignedUrl }) },
+      } as any);
+
+      const url = await MediaStorageService.getSignedUrl('member-a/photo.jpg');
+      expect(url).toBe('https://signed.example.test/short.jpg');
+      expect(createSignedUrl).toHaveBeenCalledWith('member-a/photo.jpg', 300);
+    });
+
+    it('renews expired attachment signed URL on image error and shows unavailable state when renewal is denied (e.g. blocked)', async () => {
+      const signedSpy = vi
+        .spyOn(MediaStorageService, 'getSignedUrl')
+        .mockResolvedValueOnce('https://signed.example.test/renewed.jpg')
+        .mockResolvedValueOnce(null);
+
+      vi.mocked(useApp).mockReturnValue({
+        currentUser: memberA,
+        toggleReaction: vi.fn(),
+        editMessage: vi.fn(),
+        deleteMessage: vi.fn(),
+        translateMessage: vi.fn(),
+        setReplyingToMessage: vi.fn(),
+        activeConversationId: 'conv-ab',
+      } as any);
+
+      const msg: Message = {
+        id: 'm-img',
+        conversationId: 'conv-ab',
+        senderId: memberB.id,
+        text: '',
+        timestamp: '10:05',
+        attachments: [
+          {
+            id: 'att-1',
+            type: 'image',
+            name: 'photo.jpg',
+            url: 'https://signed.example.test/expired.jpg',
+            filePath: 'member-b/photo.jpg',
+            signedUrlExpiresAt: Date.now() + 300_000,
+          },
+        ],
+      };
+
+      const { rerender } = render(<MessageBubble message={msg} isMine={false} sender={memberB} />);
+      const img = screen.getByAltText('photo.jpg') as HTMLImageElement;
+      fireEvent.error(img);
+      await waitFor(() => expect(signedSpy).toHaveBeenCalledWith('member-b/photo.jpg', 300));
+      await waitFor(() => expect(img.getAttribute('src')).toBe('https://signed.example.test/renewed.jpg'));
+
+      // Now simulate blocked renewal returning null
+      rerender(
+        <MessageBubble
+          message={{
+            ...msg,
+            attachments: [{ ...msg.attachments![0], url: 'https://signed.example.test/expired-2.jpg' }],
+          }}
+          isMine={false}
+          sender={memberB}
+        />
+      );
+      fireEvent.error(screen.getByAltText('photo.jpg'));
+      await waitFor(() => expect(screen.getByText(/Attachment unavailable or expired/i)).toBeDefined());
+    });
+
+    it('surfaces attachment DB insert failures accurately and cleans up orphaned blank messages', async () => {
+      const deleteEqSender = vi.fn().mockResolvedValue({ error: null });
+      const deleteEqId = vi.fn().mockReturnValue({ eq: deleteEqSender });
+      const deleteFn = vi.fn().mockReturnValue({ eq: deleteEqId });
+
+      const mockSupabase = {
+        from: vi.fn((table: string) => {
+          if (table === 'messages') {
+            return {
+              insert: vi.fn().mockReturnValue({
+                select: vi.fn().mockReturnValue({
+                  single: vi.fn().mockResolvedValue({
+                    data: { id: 'msg-orphan', conversation_id: 'conv-ab', sender_id: memberA.id, text: '', created_at: '2027-01-01T10:00:00Z' },
+                    error: null,
+                  }),
+                }),
+              }),
+              delete: deleteFn,
+            };
+          }
+          if (table === 'attachments') {
+            return {
+              insert: vi.fn().mockReturnValue({
+                select: vi.fn().mockResolvedValue({
+                  data: null,
+                  error: { code: '42501', message: 'Attachment must reference a storage file owned by the uploader' },
+                }),
+              }),
+            };
+          }
+          return {};
+        }),
+      } as any;
+
+      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue(mockSupabase);
+
+      const res = await ChatService.sendRealMessage('conv-ab', memberA.id, '', [
+        { id: 'att-bad', type: 'image', name: 'evil.jpg', url: 'https://x/evil.jpg', filePath: 'member-b/evil.jpg' },
+      ]);
+
+      expect(res.message).toBeNull();
+      expect(res.error).toContain('Attachment must reference a storage file owned by the uploader');
+      expect(deleteFn).toHaveBeenCalled();
+    });
+
+    it('subscribes to live conversation_participants/conversations updates and attachment inserts without refresh', async () => {
+      const handlers: Record<string, (payload: any) => any> = {};
+      const channelObj = {
+        on: vi.fn((_event: string, filter: any, cb: any) => {
+          handlers[`${filter.table}:${filter.event}`] = cb;
+          return channelObj;
+        }),
+        subscribe: vi.fn(() => channelObj),
+      };
+      vi.spyOn(supabaseClientModule, 'isSupabaseConfigured').mockReturnValue(true);
+      vi.spyOn(supabaseClientModule, 'getSupabaseClient').mockReturnValue({
+        channel: vi.fn(() => channelObj),
+      } as any);
+      vi.spyOn(MediaStorageService, 'getSignedUrl').mockResolvedValue('https://signed.example.test/live.jpg');
+
+      const onConvChange = vi.fn();
+      ChatService.subscribeToUserConversations(memberB.id, onConvChange);
+      expect(handlers['conversation_participants:INSERT']).toBeDefined();
+      expect(handlers['conversations:UPDATE']).toBeDefined();
+      handlers['conversation_participants:INSERT']({});
+      expect(onConvChange).toHaveBeenCalledTimes(1);
+
+      const onAttachmentInsert = vi.fn();
+      ChatService.subscribeToConversation('conv-ab', { onAttachmentInsert });
+      expect(handlers['attachments:INSERT']).toBeDefined();
+      await handlers['attachments:INSERT']({
+        new: {
+          id: 'att-live',
+          message_id: 'msg-1',
+          file_type: 'image',
+          file_path: 'member-a/live.jpg',
+          original_filename: 'live.jpg',
+        },
+      });
+      expect(onAttachmentInsert).toHaveBeenCalledWith(
+        'msg-1',
+        expect.objectContaining({
+          id: 'att-live',
+          url: 'https://signed.example.test/live.jpg',
+          filePath: 'member-a/live.jpg',
+        })
+      );
     });
   });
 });

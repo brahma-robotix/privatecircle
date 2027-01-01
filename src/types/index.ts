@@ -90,6 +90,8 @@ export interface Attachment {
   sizeBytes?: number;
   durationSeconds?: number;
   waveform?: number[];
+  filePath?: string;
+  signedUrlExpiresAt?: number;
 }
 
 export interface MessageReplyPreview {
