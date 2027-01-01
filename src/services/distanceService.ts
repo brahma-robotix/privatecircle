@@ -1,3 +1,4 @@
+import { linkedPair, partnerForChat } from './loveTouch';
 /**
  * Distance & Geo-Relation Calculation Service
  * Mathematical Haversine computation, flight estimates, global timezone helpers,
@@ -77,29 +78,9 @@ export const resolvePartnerContext = (
     return { partner: null, directConversationId: null, circleConversation };
   }
 
-  const activeUsers = users.filter((u) => u.status === 'active');
-  let partner: User | null = null;
-  if (currentUser.partnerId) {
-    partner = activeUsers.find((u) => u.id === currentUser.partnerId) || null;
-  }
-  if (!partner) {
-    partner = activeUsers.find((u) => u.partnerId === currentUser.id) || null;
-  }
-  if (!partner && (currentUser.id === 'user-admin' || currentUser.id === 'user-girlfriend')) {
-    const legacyPartnerId = currentUser.id === 'user-admin' ? 'user-girlfriend' : 'user-admin';
-    partner = activeUsers.find((u) => u.id === legacyPartnerId) || null;
-  }
-  if (!partner) {
-    partner = activeUsers.find((u) => u.id !== currentUser.id) || null;
-  }
-
-  const directConv =
-    (partner &&
-      conversations.find(
-        (c) => c.type === 'direct' && c.participantIds.includes(partner!.id)
-      )) ||
-    conversations.find((c) => c.type === 'direct') ||
-    null;
+  const partner = users.find(u => linkedPair(currentUser, u)) ?? null;
+  // Neither friendship nor an arbitrary direct chat establishes a couple.
+  const directConv = conversations.find(c => partnerForChat(c, currentUser, partner));
 
   return {
     partner,

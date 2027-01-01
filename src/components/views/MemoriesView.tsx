@@ -41,7 +41,8 @@ export const MemoriesView: React.FC = () => {
   const [isReadingMetadata, setIsReadingMetadata] = useState(false);
   const [formAlbum, setFormAlbum] = useState<MemoryItem['album']>('All');
   const [formLocation, setFormLocation] = useState('');
-  const [formDuration, setFormDuration] = useState<number>(15);
+  const [detectedVideoDuration, setDetectedVideoDuration] = useState<number | null>(null);
+  const [videoMetadataError, setVideoMetadataError] = useState<string | null>(null);
   const [formVisibility, setFormVisibility] = useState<MemoryItem['visibility']>('private');
   const [formGroupId, setFormGroupId] = useState<string>('');
   const [formTaggedPeople, setFormTaggedPeople] = useState<string[]>([]);
@@ -52,6 +53,9 @@ export const MemoriesView: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlRef = useRef<string | null>(null);
   const uploadedAttachmentRef = useRef<(Attachment & { filePath?: string }) | null>(null);
+  const savePhaseRef = useRef<SavePhase>('idle');
+  const authModeRef = useRef(authMode);
+  const isMountedRef = useRef(true);
 
   // New Comment Input in Lightbox
   const [commentInput, setCommentInput] = useState('');
@@ -65,15 +69,30 @@ export const MemoriesView: React.FC = () => {
   }, [uploadedAttachment]);
 
   useEffect(() => {
+    savePhaseRef.current = savePhase;
+  }, [savePhase]);
+
+  useEffect(() => {
+    authModeRef.current = authMode;
+  }, [authMode]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      if (previewUrlRef.current) {
+      isMountedRef.current = false;
+      if (previewUrlRef.current && typeof URL.revokeObjectURL === 'function') {
         URL.revokeObjectURL(previewUrlRef.current);
       }
-      if (authMode === 'supabase' && uploadedAttachmentRef.current?.filePath) {
+      // Never delete an uploaded file while its database save or upload is still in flight.
+      if (
+        authModeRef.current === 'supabase' &&
+        savePhaseRef.current === 'idle' &&
+        uploadedAttachmentRef.current?.filePath
+      ) {
         MediaStorageService.deleteAttachment(uploadedAttachmentRef.current.filePath).catch(() => {});
       }
     };
-  }, [authMode]);
+  }, []);
 
   if (!currentUser) return null;
 
@@ -126,7 +145,7 @@ export const MemoriesView: React.FC = () => {
   const taggableMembers = users.filter((u) => u.status === 'active');
 
   const cleanupOrphanUpload = (attachment: (Attachment & { filePath?: string }) | null) => {
-    if (authMode === 'supabase' && attachment?.filePath) {
+    if (authModeRef.current === 'supabase' && attachment?.filePath) {
       MediaStorageService.deleteAttachment(attachment.filePath).catch((err) => {
         console.warn('[MemoriesView] Failed to clean up unused upload:', err);
       });
@@ -140,7 +159,7 @@ export const MemoriesView: React.FC = () => {
   };
 
   const resetFileSelection = (discardRemoteUpload = true) => {
-    if (discardRemoteUpload && uploadedAttachment) {
+    if (discardRemoteUpload && savePhaseRef.current === 'idle' && uploadedAttachment) {
       cleanupOrphanUpload(uploadedAttachment);
     }
     setUploadedAttachment(null);
@@ -149,6 +168,8 @@ export const MemoriesView: React.FC = () => {
     setPreviewUrl(null);
     previewUrlRef.current = null;
     setSelectedFile(null);
+    setDetectedVideoDuration(null);
+    setVideoMetadataError(null);
     setIsReadingMetadata(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -162,10 +183,12 @@ export const MemoriesView: React.FC = () => {
     setFormMediaType('image');
     setFormAlbum('All');
     setFormLocation('');
-    setFormDuration(15);
+    setDetectedVideoDuration(null);
+    setVideoMetadataError(null);
     setFormVisibility('private');
     setFormGroupId('');
     setFormTaggedPeople([]);
+    savePhaseRef.current = 'idle';
     setSavePhase('idle');
     setUploadError(null);
     setHasFailedSave(false);
@@ -173,11 +196,39 @@ export const MemoriesView: React.FC = () => {
   };
 
   const handleCloseUploadModal = (discardRemoteUpload = true) => {
-    if (savePhase !== 'idle') return;
+    if (savePhaseRef.current !== 'idle') return;
     resetFileSelection(discardRemoteUpload);
     setUploadError(null);
     setHasFailedSave(false);
     setShowUploadModal(false);
+  };
+
+  const handleVideoMetadataLoaded = (duration: number) => {
+    setIsReadingMetadata(false);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      setDetectedVideoDuration(null);
+      const msg = 'Could not verify video duration. Choose a readable video up to 60 seconds long.';
+      setVideoMetadataError(msg);
+      setUploadError(msg);
+      return;
+    }
+    const rounded = Math.ceil(duration);
+    setDetectedVideoDuration(rounded);
+    if (duration > MAX_VIDEO_DURATION_SECONDS) {
+      const msg = `Video duration is ${Math.round(duration)} seconds. Choose a readable video up to 60 seconds long.`;
+      setVideoMetadataError(msg);
+      setUploadError(msg);
+    } else {
+      setVideoMetadataError(null);
+    }
+  };
+
+  const handleVideoMetadataError = () => {
+    setIsReadingMetadata(false);
+    setDetectedVideoDuration(null);
+    const msg = 'Could not read video duration from file metadata. Choose a readable video up to 60 seconds long.';
+    setVideoMetadataError(msg);
+    setUploadError(msg);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -185,9 +236,11 @@ export const MemoriesView: React.FC = () => {
     if (!file) return;
 
     setUploadError(null);
+    setVideoMetadataError(null);
+    setDetectedVideoDuration(null);
     setHasFailedSave(false);
 
-    if (uploadedAttachment) {
+    if (uploadedAttachment && savePhaseRef.current === 'idle') {
       cleanupOrphanUpload(uploadedAttachment);
       setUploadedAttachment(null);
       uploadedAttachmentRef.current = null;
@@ -225,35 +278,8 @@ export const MemoriesView: React.FC = () => {
     setPreviewUrl(objectUrl);
     previewUrlRef.current = objectUrl;
     setFormMediaType(isVideo ? 'video' : 'image');
-
-    if (isVideo) {
-      setIsReadingMetadata(true);
-      const tempVideo = document.createElement('video');
-      tempVideo.preload = 'metadata';
-
-      tempVideo.onloadedmetadata = () => {
-        setIsReadingMetadata(false);
-        const duration = tempVideo.duration;
-        if (Number.isFinite(duration) && duration > 0) {
-          const rounded = Math.ceil(duration);
-          setFormDuration(rounded);
-          if (duration > MAX_VIDEO_DURATION_SECONDS) {
-            setUploadError(
-              `Video duration is ${Math.round(duration)} seconds. Videos in PrivateCircle must be 60 seconds or shorter.`
-            );
-          }
-        }
-      };
-
-      tempVideo.onerror = () => {
-        setIsReadingMetadata(false);
-        setUploadError('Could not read video duration automatically. Please verify it is 60 seconds or shorter.');
-      };
-
-      tempVideo.src = objectUrl;
-    } else {
-      setIsReadingMetadata(false);
-    }
+    // Video metadata is read directly from the rendered preview <video> element.
+    setIsReadingMetadata(isVideo);
   };
 
   const handleTagToggle = (personName: string) => {
@@ -264,21 +290,10 @@ export const MemoriesView: React.FC = () => {
 
   const handleStartUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savePhase !== 'idle' || isReadingMetadata) return;
+    if (savePhaseRef.current !== 'idle' || isReadingMetadata) return;
 
     if (currentUser.status === 'suspended') {
       setUploadError('Your account is suspended and cannot upload memories.');
-      return;
-    }
-
-    if (!formCaption.trim() && !formTitle.trim()) {
-      setUploadError('Please provide a title or caption for this memory.');
-      return;
-    }
-
-    // Video duration limit enforcement: Videos must be under 60 seconds
-    if (formMediaType === 'video' && formDuration > MAX_VIDEO_DURATION_SECONDS) {
-      setUploadError('Videos in PrivateCircle must be 60 seconds or shorter.');
       return;
     }
 
@@ -287,49 +302,85 @@ export const MemoriesView: React.FC = () => {
       return;
     }
 
+    if (!formCaption.trim() && !formTitle.trim()) {
+      setUploadError('Please provide a title or caption for this memory.');
+      return;
+    }
+
+    // Enforce video duration strictly from actual file metadata (never manual input).
+    let verifiedDurationSeconds: number | undefined;
+    if (formMediaType === 'video') {
+      if (
+        detectedVideoDuration === null ||
+        !Number.isFinite(detectedVideoDuration) ||
+        detectedVideoDuration <= 0 ||
+        detectedVideoDuration > MAX_VIDEO_DURATION_SECONDS ||
+        videoMetadataError
+      ) {
+        setUploadError(
+          videoMetadataError || 'Choose a readable video up to 60 seconds long.'
+        );
+        return;
+      }
+      verifiedDurationSeconds = Math.ceil(detectedVideoDuration);
+    }
+
     if (formVisibility === 'group' && !formGroupId) {
       setUploadError('Please select a specific group conversation before sharing with a group.');
       return;
     }
 
     setUploadError(null);
+    let activeAttachment = uploadedAttachment;
 
     try {
-      let attachment = uploadedAttachment;
-      if (!attachment) {
+      if (!activeAttachment) {
+        savePhaseRef.current = 'uploading';
         setSavePhase('uploading');
         const uploadRes = await MediaStorageService.uploadAttachment(selectedFile, formMediaType, {
           filename: selectedFile.name,
           userId: currentUser.id,
-          durationSeconds: formMediaType === 'video' ? formDuration : undefined,
+          durationSeconds: verifiedDurationSeconds,
         });
 
         if (uploadRes.error || !uploadRes.attachment) {
-          setHasFailedSave(true);
-          setUploadError(
-            `Upload failed: ${uploadRes.error || 'Could not upload file to private storage.'} Please check your connection and permissions, then retry.`
-          );
+          if (isMountedRef.current) {
+            setHasFailedSave(true);
+            setUploadError(
+              `Upload failed: ${uploadRes.error || 'Could not upload file to private storage.'} Please check your connection and permissions, then retry.`
+            );
+          }
           return;
         }
 
-        if (authMode === 'supabase' && !uploadRes.attachment.filePath) {
-          setHasFailedSave(true);
-          setUploadError(
-            'Upload failed: private storage did not return a valid file path. Please retry.'
-          );
+        if (authModeRef.current === 'supabase' && !uploadRes.attachment.filePath) {
+          if (isMountedRef.current) {
+            setHasFailedSave(true);
+            setUploadError(
+              'Upload failed: private storage did not return a valid file path. Please retry.'
+            );
+          }
           return;
         }
 
-        attachment = uploadRes.attachment;
-        setUploadedAttachment(attachment);
-        uploadedAttachmentRef.current = attachment;
+        activeAttachment = uploadRes.attachment;
+        uploadedAttachmentRef.current = activeAttachment;
+        if (isMountedRef.current) {
+          setUploadedAttachment(activeAttachment);
+        } else {
+          // Component unmounted while upload was in flight; never start an orphaned DB save.
+          cleanupOrphanUpload(activeAttachment);
+          uploadedAttachmentRef.current = null;
+          return;
+        }
       }
 
+      savePhaseRef.current = 'saving';
       setSavePhase('saving');
       const saveRes = await addMemory({
         type: formMediaType,
-        url: attachment.url,
-        filePath: attachment.filePath,
+        url: activeAttachment.url,
+        filePath: activeAttachment.filePath,
         title: formTitle.trim() || 'Private Memory',
         caption: formCaption.trim() || formTitle.trim() || selectedFile.name,
         locationLabel: formLocation.trim() || undefined,
@@ -339,14 +390,20 @@ export const MemoriesView: React.FC = () => {
         uploadedBy: currentUser.id,
         uploaderName: currentUser.name,
         album: formAlbum,
-        durationSeconds: formMediaType === 'video' ? formDuration : undefined,
+        durationSeconds: verifiedDurationSeconds,
         reactions: {},
         comments: [],
       });
 
       if (saveRes.error || !saveRes.memory) {
+        if (!isMountedRef.current) {
+          // DB save finished with failure after unmount — now safe to remove the orphan file.
+          cleanupOrphanUpload(activeAttachment);
+          uploadedAttachmentRef.current = null;
+          return;
+        }
         setHasFailedSave(true);
-        const keptNote = attachment.filePath
+        const keptNote = activeAttachment.filePath
           ? ' Your uploaded file is kept ready so you can retry without re-uploading.'
           : '';
         setUploadError(
@@ -365,19 +422,29 @@ export const MemoriesView: React.FC = () => {
               ? 'Trusted Contacts'
               : 'Group';
 
-      setHasFailedSave(false);
-      setUploadedAttachment(null);
       uploadedAttachmentRef.current = null;
-      resetFileSelection(false);
-      setShowUploadModal(false);
-      setVaultNotice(`Memory saved to Vault (${visLabel}).`);
+      if (isMountedRef.current) {
+        setHasFailedSave(false);
+        setUploadedAttachment(null);
+        resetFileSelection(false);
+        setShowUploadModal(false);
+        setVaultNotice(`Memory saved to Vault (${visLabel}).`);
+      }
     } catch (err: any) {
+      if (!isMountedRef.current) {
+        cleanupOrphanUpload(activeAttachment);
+        uploadedAttachmentRef.current = null;
+        return;
+      }
       setHasFailedSave(true);
       setUploadError(
         `Save failed: ${err?.message || 'An unexpected error occurred.'} Please retry.`
       );
     } finally {
-      setSavePhase('idle');
+      savePhaseRef.current = 'idle';
+      if (isMountedRef.current) {
+        setSavePhase('idle');
+      }
     }
   };
 
@@ -428,7 +495,7 @@ export const MemoriesView: React.FC = () => {
             onClick={handleOpenUploadModal}
             aria-label="Add Memory to Vault"
           >
-            ➕ Add Memory
+            + Add Memory
           </button>
         </div>
       </div>
@@ -887,6 +954,9 @@ export const MemoriesView: React.FC = () => {
                         <video
                           src={previewUrl}
                           controls
+                          preload="metadata"
+                          onLoadedMetadata={(e) => handleVideoMetadataLoaded(e.currentTarget.duration)}
+                          onError={handleVideoMetadataError}
                           className="media-preview-video"
                           aria-label="Selected memory video preview"
                         />
@@ -913,32 +983,17 @@ export const MemoriesView: React.FC = () => {
                 )}
               </div>
 
-              <div className="form-row">
-                <div className="form-group flex-1">
-                  <label htmlFor="mem-title">Memory Title *</label>
-                  <input
-                    id="mem-title"
-                    type="text"
-                    placeholder="e.g. Paris Sunset from Montmartre"
-                    value={formTitle}
-                    onChange={(e) => setFormTitle(e.target.value)}
-                    className="input-field"
-                    required
-                  />
-                </div>
-
-                <div className="form-group flex-1">
-                  <label htmlFor="mem-type">Media Type</label>
-                  <select
-                    id="mem-type"
-                    value={formMediaType}
-                    onChange={(e) => setFormMediaType(e.target.value as any)}
-                    className="input-field"
-                  >
-                    <option value="image">📷 Photo</option>
-                    <option value="video">🎥 Video (&lt;60s)</option>
-                  </select>
-                </div>
+              <div className="form-group">
+                <label htmlFor="mem-title">Memory Title *</label>
+                <input
+                  id="mem-title"
+                  type="text"
+                  placeholder="e.g. Weekend Sunset"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  className="input-field"
+                  required
+                />
               </div>
 
               <div className="form-group">
@@ -983,27 +1038,14 @@ export const MemoriesView: React.FC = () => {
 
               {formMediaType === 'video' && (
                 <div className="form-group video-duration-row">
-                  <label htmlFor="mem-duration">
-                    Video Duration (seconds, max 60s) *
-                  </label>
-                  <input
-                    id="mem-duration"
-                    type="number"
-                    min={1}
-                    value={formDuration}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setFormDuration(val);
-                      if (val > 60) {
-                        setUploadError('Videos in PrivateCircle must be 60 seconds or shorter.');
-                      } else {
-                        setUploadError(null);
-                      }
-                    }}
-                    className="input-field"
-                  />
-                  <span className="field-hint">
-                    PrivateCircle strictly limits videos to under 60 seconds to maintain intimacy and optimize storage.
+                  <span className="field-hint" role="status">
+                    {isReadingMetadata
+                      ? 'Reading video duration from file metadata...'
+                      : videoMetadataError
+                        ? videoMetadataError
+                        : detectedVideoDuration !== null
+                          ? `Detected video duration: ${detectedVideoDuration}s (max 60s, verified from file metadata).`
+                          : 'Video duration is verified directly from file metadata (max 60s).'}
                   </span>
                 </div>
               )}

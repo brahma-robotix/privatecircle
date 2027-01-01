@@ -1,3 +1,4 @@
+import { LOVE_TOUCH } from '../services/loveTouch';
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { Conversation, Message, Attachment, User } from '../types';
 import { INITIAL_CONVERSATIONS, INITIAL_MESSAGES } from '../data/mockData';
@@ -492,8 +493,8 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
 
     const timeStr = formatCurrentTime();
     const resolvedReply =
-      replyTo ||
-      (replyingToMessage
+      text === LOVE_TOUCH ? undefined : replyTo ||
+      (replyingToMessage && replyingToMessage.conversationId === conversationId
         ? {
             id: replyingToMessage.id,
             senderName: users.find((u) => u.id === replyingToMessage.senderId)?.name || 'User',
@@ -609,7 +610,24 @@ export const ChatProvider: React.FC<ProviderBootstrapProps> = ({
     });
 
     if (authMode === 'supabase') {
-      ChatService.toggleReaction(messageId, currentUser.id, emoji).catch(console.warn);
+      ChatService.toggleReaction(messageId, currentUser.id, emoji).then(({ success, error }) => {
+        if (success) return;
+        setChatError(error || 'Your reaction could not be saved.');
+        // Undo the local toggle on denial without replacing unrelated reactions.
+        setMessages(prev => ({
+          ...prev,
+          [conversationId]: (prev[conversationId] || []).map(msg => {
+            if (msg.id !== messageId) return msg;
+            const reactions = { ...msg.reactions };
+            const before = messages[conversationId]?.find(m => m.id === messageId)?.reactions?.[emoji] || [];
+            const others = (reactions[emoji] || []).filter(id => id !== currentUser.id);
+            if (before.includes(currentUser.id)) others.push(currentUser.id);
+            if (others.length) reactions[emoji] = others;
+            else delete reactions[emoji];
+            return { ...msg, reactions };
+          }),
+        }));
+      });
     }
   };
 

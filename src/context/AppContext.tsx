@@ -258,7 +258,7 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
   const supabaseSignIn = async (email: string, password: string) => {
     const res = await auth.supabaseSignIn(email, password);
     if (!res.error) {
-      hub.setCurrentView('chat');
+      hub.setCurrentView('home');
     }
     return res;
   };
@@ -271,7 +271,7 @@ const AppContextBridge: React.FC<{ children: React.ReactNode; useSupabaseState: 
   ) => {
     const res = await auth.supabaseSignUp(email, password, name, invitationToken);
     if (!res.error) {
-      hub.setCurrentView('chat');
+      hub.setCurrentView('home');
     }
     return res;
   };

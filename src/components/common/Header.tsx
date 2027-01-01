@@ -1,3 +1,4 @@
+import { CircleIcon } from './CircleIcon';
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { Badge } from './Badge';
@@ -27,19 +28,18 @@ export const Header: React.FC<HeaderProps> = ({ onOpenProfile }) => {
   return (
     <header className="app-header">
       <div className="header-left">
-        <button
+        {currentView === 'admin' && <button
           className="mobile-toggle-btn"
           onClick={() => setIsMobileSidebarOpen(!isMobileSidebarOpen)}
           aria-label="Toggle navigation menu"
         >
           ☰
-        </button>
+        </button>}
 
         <div className="logo-group">
-          <div className="logo-icon">⭕</div>
+          <div className="pc-mark" aria-hidden="true" />
           <div>
             <h1 className="logo-title">PrivateCircle</h1>
-            <span className="logo-subtitle">Private & Intimate Circle</span>
           </div>
         </div>
 
@@ -70,7 +70,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenProfile }) => {
           title="Notifications"
           aria-label="Open notifications"
         >
-          <span>🔔</span>
+          <CircleIcon name="bell" size={22}/>
           {unreadNotificationsCount > 0 && (
             <span className="badge-notification-count">{unreadNotificationsCount}</span>
           )}

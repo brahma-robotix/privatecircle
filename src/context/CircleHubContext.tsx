@@ -77,7 +77,7 @@ export const CircleHubProvider: React.FC<ProviderBootstrapProps> = ({
         return 'admin';
       }
     }
-    return saved?.currentView || 'chat';
+    return saved?.currentView || (useSupabaseState ? 'home' : 'chat');
   });
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
   const [isLocationModalOpen, setIsLocationModalOpen] = useState<boolean>(false);

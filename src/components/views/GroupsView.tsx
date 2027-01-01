@@ -52,7 +52,7 @@ export const GroupsView: React.FC = () => {
           className="btn-primary"
           onClick={() => setShowAddModal(true)}
         >
-          ➕ Add People to Circle
+          + Add People to Circle
         </button>
       </div>
 

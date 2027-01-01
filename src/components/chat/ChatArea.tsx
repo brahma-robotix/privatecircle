@@ -1,3 +1,5 @@
+import { partnerForChat } from '../../services/loveTouch';
+import { CircleIcon } from '../common/CircleIcon';
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MessageBubble } from './MessageBubble';
@@ -157,6 +159,7 @@ export const ChatArea: React.FC = () => {
   }
 
   const isGroup = activeConversation.type === 'group';
+  const partnerId = partnerForChat(activeConversation, currentUser, otherParticipant);
   const isCurrentUserSuspended = currentUser?.status === 'suspended';
 
   // Filter messages if search query is entered
@@ -167,7 +170,7 @@ export const ChatArea: React.FC = () => {
     : currentChatMessages;
 
   return (
-    <main className="chat-area">
+    <main className={isGroup ? 'chat-area pc-group' : 'chat-area pc-direct'}>
       {/* Chat Area Header */}
       <header className="chat-header">
         <div className="chat-header-left">
@@ -179,7 +182,7 @@ export const ChatArea: React.FC = () => {
             }}
             aria-label="Back to conversations"
           >
-            ← Back
+            <CircleIcon name="back"/>
           </button>
 
           {isGroup ? (
@@ -215,8 +218,7 @@ export const ChatArea: React.FC = () => {
             <span className="chat-subtitle">
               {isGroup
                 ? `${activeConversation.participantIds.length} circle members`
-                : otherParticipant?.email ||
-                  (otherParticipant?.role === 'admin'
+                : (otherParticipant?.role === 'admin'
                     ? 'Circle Administrator'
                     : 'Private Direct Chat')}
             </span>
@@ -234,7 +236,7 @@ export const ChatArea: React.FC = () => {
             title="Search in this conversation"
             aria-label="Search conversation messages"
           >
-            🔍
+            <CircleIcon name="search"/>
           </button>
 
           {!isGroup && otherParticipant && (
@@ -247,7 +249,7 @@ export const ChatArea: React.FC = () => {
                 title={authMode === 'supabase' ? 'Start WebRTC Voice Call' : 'Mock Voice Call (Prototype)'}
                 aria-label="Start Voice Call"
               >
-                📞 Voice Call
+                <CircleIcon name="calls"/>
               </button>
               <button
                 className="btn-header-icon"
@@ -257,7 +259,7 @@ export const ChatArea: React.FC = () => {
                 title={authMode === 'supabase' ? 'Start WebRTC Video Call' : 'Mock Video Call (Prototype)'}
                 aria-label="Start Video Call"
               >
-                📹 Video Call
+                <CircleIcon name="video"/>
               </button>
               <button
                 className="btn-header-icon"
@@ -265,7 +267,7 @@ export const ChatArea: React.FC = () => {
                 title="Location Sharing Settings"
                 aria-label="Open Location Settings"
               >
-                📍 Location
+                <CircleIcon name="location"/>
               </button>
             </div>
           )}
@@ -315,7 +317,7 @@ export const ChatArea: React.FC = () => {
       )}
 
       {/* Relationship Distance Panel for 1-to-1 Long Distance Messaging */}
-      {!isGroup && otherParticipant && currentUser && (
+      {partnerId && otherParticipant && currentUser && (
         <RelationshipDistancePanel
           currentUser={currentUser}
           partner={otherParticipant}
@@ -346,13 +348,7 @@ export const ChatArea: React.FC = () => {
             )}
           </div>
         )}
-        <div className="stream-notice">
-          <span>
-            {authMode === 'supabase'
-              ? '🔒 Invite-only private circle • Real-time sync & private storage active'
-              : '🔒 End-to-end invite circle • Messages & attachments stay in your local browser'}
-          </span>
-        </div>
+        {authMode === 'mock' && <div className="stream-notice">Demo conversation · This device only</div>}
 
         {displayedMessages.length === 0 ? (
           <div className="empty-messages-placeholder">
@@ -372,6 +368,7 @@ export const ChatArea: React.FC = () => {
                 key={msg.id}
                 message={msg}
                 isMine={isMine}
+                partnerId={partnerId}
                 sender={sender}
               />
             );
@@ -389,7 +386,7 @@ export const ChatArea: React.FC = () => {
         ) : (
           <div>
             {/* Replying Banner */}
-            {replyingToMessage && (
+            {replyingToMessage && replyingToMessage.conversationId === activeConversation.id && (
               <div className="replying-banner">
                 <div className="replying-info">
                   <span className="replying-label">Replying to {lookupParticipant(replyingToMessage.senderId)?.name || 'User'}:</span>
@@ -426,7 +423,7 @@ export const ChatArea: React.FC = () => {
                     title="Attach photo or short video (<60s)"
                     aria-label="Attach photo or video"
                   >
-                    📎
+                    <CircleIcon name="attach"/>
                   </button>
                 )}
 
@@ -446,15 +443,15 @@ export const ChatArea: React.FC = () => {
                   title="Record voice note"
                   aria-label="Record voice note"
                 >
-                  🎙️
+                  <CircleIcon name="mic"/>
                 </button>
 
                 <button
                   type="submit"
-                  className="btn-primary btn-send"
+                  className="btn-primary btn-send" aria-label="Send"
                   disabled={!inputMessage.trim()}
                 >
-                  Send
+                  <CircleIcon name="send"/>
                 </button>
               </form>
             )}

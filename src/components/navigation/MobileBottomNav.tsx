@@ -1,38 +1,46 @@
-import React from 'react';
+import { useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { ViewType } from '../../types';
+import { CircleIcon } from '../common/CircleIcon';
 
-export const MobileBottomNav: React.FC = () => {
-  const { currentView, setCurrentView, currentUser } = useApp();
+const tabs = [['home','Home'],['chat','Chats'],['groups','Friends'],['memories','Memories']] as const;
+const extra = [['relationship','Couple'],['calendar','Calendar'],['calls','Calls'],
+  ['location','Distance'],['privacy','Privacy'],['settings','Settings'],['admin','Admin']] as const;
 
+export function MobileBottomNav() {
+  const { currentView, setCurrentView, currentUser, setIsMobileSidebarOpen, logout } = useApp();
+  const more = useRef<HTMLDialogElement>(null);
   if (!currentUser) return null;
-
-  const isAdmin = currentUser.role === 'admin' && currentUser.status === 'active';
-
-  const mobileTabs: { id: ViewType; label: string; icon: string }[] = [
-    { id: 'home', label: 'Home', icon: '🏠' },
-    { id: 'chat', label: 'Chats', icon: '💬' },
-    { id: 'relationship', label: 'Couple', icon: '❤️' },
-    { id: 'memories', label: 'Memories', icon: '📸' },
-    ...(isAdmin ? [{ id: 'admin' as ViewType, label: 'Admin', icon: '🛡️' }] : [{ id: 'settings' as ViewType, label: 'Settings', icon: '⚙️' }]),
-  ];
-
-  return (
+  const admin = currentUser.role === 'admin' && currentUser.status === 'active';
+  function go(id: ViewType) {
+    more.current?.close();
+    setIsMobileSidebarOpen(id === 'chat');
+    setCurrentView(id);
+  }
+  const inMore = extra.some(([id]) => currentView === id);
+  return <>
     <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
-      {mobileTabs.map((tab) => {
-        const isActive = currentView === tab.id;
-        return (
-          <button
-            key={tab.id}
-            className={`mobile-nav-item ${isActive ? 'active' : ''}`}
-            onClick={() => setCurrentView(tab.id)}
-            aria-label={tab.label}
-          >
-            <span className="mobile-nav-icon">{tab.icon}</span>
-            <span className="mobile-nav-text">{tab.label}</span>
-          </button>
-        );
-      })}
+      {tabs.map(([id, label]) => (
+        <button key={id} className="mobile-nav-item" aria-current={currentView === id ? 'page' : undefined}
+          onClick={() => go(id)}>
+          <CircleIcon name={id} size={22}/>{label}
+        </button>
+      ))}
+      <button className="mobile-nav-item" aria-current={inMore ? 'page' : undefined}
+        onClick={() => more.current?.showModal()} aria-haspopup="dialog">
+        <CircleIcon name="more" size={22}/>More
+      </button>
     </nav>
-  );
-};
+    <dialog ref={more} className="pc-more" aria-label="More options" onClick={e => {
+      if (e.target === e.currentTarget) more.current?.close();
+    }}>
+      <div>
+        <div className="pc-section"><h3>More</h3><button onClick={() => more.current?.close()}>Close</button></div>
+        {extra.map(([id,label]) => (id !== 'admin' || admin) && (
+          <button key={id} onClick={() => go(id)}><CircleIcon name={id}/>{label}</button>
+        ))}
+        <button onClick={() => { more.current?.close(); logout(); }}>Sign out</button>
+      </div>
+    </dialog>
+  </>;
+}

@@ -1,3 +1,4 @@
+import { CircleIcon } from '../common/CircleIcon';
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { ViewType } from '../../types';
@@ -6,7 +7,6 @@ import { Avatar } from '../common/Avatar';
 interface NavItem {
   id: ViewType;
   label: string;
-  icon: string;
   badge?: number;
   adminOnly?: boolean;
 }
@@ -25,17 +25,17 @@ export const SidebarDock: React.FC = () => {
   const isAdmin = currentUser.role === 'admin' && currentUser.status === 'active';
 
   const navItems: NavItem[] = [
-    { id: 'home', label: 'Home', icon: '🏠' },
-    { id: 'chat', label: 'Chats', icon: '💬' },
-    { id: 'groups', label: 'Groups', icon: '👥' },
-    { id: 'relationship', label: 'Couple', icon: '❤️' },
-    { id: 'memories', label: 'Memories', icon: '📸' },
-    { id: 'calendar', label: 'Calendar', icon: '📅' },
-    { id: 'calls', label: 'Calls', icon: '📞' },
-    { id: 'location', label: 'Distance', icon: '📍' },
-    { id: 'privacy', label: 'Privacy', icon: '🔒' },
-    { id: 'settings', label: 'Settings', icon: '⚙️' },
-    { id: 'admin', label: 'Admin Settings', icon: '🛡️', adminOnly: true },
+    { id: 'home', label: 'Home' },
+    { id: 'chat', label: 'Chats' },
+    { id: 'groups', label: 'Groups' },
+    { id: 'relationship', label: 'Couple' },
+    { id: 'memories', label: 'Memories' },
+    { id: 'calendar', label: 'Calendar' },
+    { id: 'calls', label: 'Calls' },
+    { id: 'location', label: 'Distance' },
+    { id: 'privacy', label: 'Privacy' },
+    { id: 'settings', label: 'Settings' },
+    { id: 'admin', label: 'Admin Settings', adminOnly: true },
   ];
 
   return (
@@ -47,7 +47,7 @@ export const SidebarDock: React.FC = () => {
           onClick={() => setCurrentView('home')}
           title="PrivateCircle Home"
         >
-          <span className="dock-logo-icon">⭕</span>
+          <span className="pc-mark" aria-hidden="true" />
         </button>
       </div>
 
@@ -65,7 +65,7 @@ export const SidebarDock: React.FC = () => {
               title={item.label}
               aria-label={item.label}
             >
-              <span className="dock-nav-icon">{item.icon}</span>
+              <CircleIcon name={item.id} size={21}/>
               <span className="dock-nav-label">
                 {item.id === 'admin' ? 'Admin' : item.label}
               </span>
@@ -85,7 +85,7 @@ export const SidebarDock: React.FC = () => {
           title="Notifications"
           aria-label="Open notifications"
         >
-          <span className="dock-footer-icon">🔔</span>
+          <CircleIcon name="bell"/>
           {unreadNotificationsCount > 0 && (
             <span className="dock-notif-badge">{unreadNotificationsCount}</span>
           )}

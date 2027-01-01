@@ -1,3 +1,4 @@
+import { ACKNOWLEDGEMENT, touchStatus } from '../../services/loveTouch';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Attachment, Message, User } from '../../types';
 import { useApp } from '../../context/AppContext';
@@ -108,6 +109,7 @@ interface MessageBubbleProps {
   message: Message;
   isMine: boolean;
   sender?: User;
+  partnerId?: string;
 }
 
 const COMMON_EMOJIS = ['❤️', '👍', '😂', '🔥', '🥰', '✨'];
@@ -116,6 +118,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
   isMine,
   sender,
+  partnerId,
 }) => {
   const {
     currentUser,
@@ -127,6 +130,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     activeConversationId,
   } = useApp();
 
+  const touch = currentUser && message.conversationId === activeConversationId
+    ? touchStatus(message, currentUser.id, partnerId) : null;
+  const [showActions, setShowActions] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(message.text);
@@ -250,11 +256,21 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </>
           )}
 
+          {touch && <div className="pc-touch" role="status">
+            {touch === 'waiting' && 'Waiting for a heart'}
+            {touch === 'acknowledged' && 'Your partner reacted with a heart'}
+            {touch === 'responded' && 'You reacted with a heart'}
+            {touch === 'received' && <button onClick={() => handleToggleReaction(ACKNOWLEDGEMENT)}>
+              Respond with a heart
+            </button>}
+          </div>}
           <div className="bubble-bottom-row">
             <span className="message-time">{message.timestamp}</span>
 
             {/* Quick Action Buttons */}
-            <div className="bubble-micro-actions">
+            <button type="button" className="pc-show-actions" aria-label="Message actions"
+              aria-expanded={showActions} onClick={() => setShowActions(!showActions)}>•••</button>
+            <div className={showActions ? 'bubble-micro-actions pc-shown' : 'bubble-micro-actions'}>
               <button
                 type="button"
                 className="micro-action-btn"

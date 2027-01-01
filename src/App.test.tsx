@@ -242,8 +242,9 @@ describe('PrivateCircle Prototype Verification', () => {
     const samConv = screen.getByRole('button', { name: /Sam/i });
     fireEvent.click(samConv);
 
-    // Should show unshared fallback
-    expect(screen.getByText(/Location not shared by Sam/i)).toBeDefined();
+    // A friend must never be presented as a couple connection.
+    expect(screen.queryByText(/Relationship Distance/i)).toBeNull();
+    expect(screen.queryByText(/Demo GPS Calculation/i)).toBeNull();
   });
 
   it('verifies Admin location privacy restrictions and audit logging', () => {
@@ -271,9 +272,11 @@ describe('PrivateCircle Prototype Verification', () => {
     fireEvent.click(homeBtn);
 
     expect(screen.getByText(/Connected with Maya/i)).toBeDefined();
-    expect(screen.getByText(/Private Long-Distance Sanctuary/i)).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'Recent chats' })).toBeDefined();
+    expect(screen.getByRole('button', { name: /New chat/i })).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'News for you' })).toBeDefined();
     expect(screen.getByText(/DAYS TOGETHER/i)).toBeDefined();
-    expect(screen.getByText(/VIRTUAL TOUCH/i)).toBeDefined();
+    expect(screen.getByText(/Love Touch/i)).toBeDefined();
   });
 
   it('verifies Relationship Hub renders milestone scrapbook, dual clocks, and love notes', () => {
@@ -442,30 +445,39 @@ describe('PrivateCircle Prototype Verification', () => {
     fireEvent.click(timelineBtn);
     expect(screen.getByLabelText(/Memory Timeline/i)).toBeDefined();
 
-    // Open Upload Modal and test >60s video validation
+    // Open Upload Modal and test >60s video validation strictly from file metadata
     const addMemoryBtn = screen.getByRole('button', { name: /Add Memory to Vault/i });
     fireEvent.click(addMemoryBtn);
 
     expect(screen.getByRole('heading', { name: /Add Memory to Vault/i })).toBeDefined();
+    expect((screen.getByLabelText(/Audience Visibility/i) as HTMLSelectElement).value).toBe('private');
 
-    // Select Media Type Video
-    const typeSelect = screen.getByLabelText(/Media Type/i);
-    fireEvent.change(typeSelect, { target: { value: 'video' } });
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = () => 'blob:memory-test-90s';
+    URL.revokeObjectURL = () => {};
+    try {
+      fireEvent.change(screen.getByLabelText(/Photo or Video File/i), {
+        target: { files: [new File(['video'], 'clip.mp4', { type: 'video/mp4' })] },
+      });
+      const video = document.querySelector('video[src="blob:memory-test-90s"]')!;
+      Object.defineProperty(video, 'duration', { value: 90, configurable: true });
+      fireEvent.loadedMetadata(video);
 
-    // Set duration to 90s (>60s)
-    const durationInput = screen.getByLabelText(/Video Duration/i);
-    fireEvent.change(durationInput, { target: { value: '90' } });
+      // Fill title
+      const titleInput = screen.getByLabelText(/Memory Title/i);
+      fireEvent.change(titleInput, { target: { value: 'Long video clip' } });
 
-    // Fill title
-    const titleInput = screen.getByLabelText(/Memory Title/i);
-    fireEvent.change(titleInput, { target: { value: 'Long video clip' } });
+      // Try submitting
+      const saveBtn = screen.getByRole('button', { name: /Save to Vault/i });
+      fireEvent.click(saveBtn);
 
-    // Try submitting
-    const saveBtn = screen.getByRole('button', { name: /Save to Vault/i });
-    fireEvent.click(saveBtn);
-
-    // Should see error message enforcing <60s limit
-    expect(screen.getByText(/Videos in PrivateCircle must be 60 seconds or shorter/i)).toBeDefined();
+      // Should see error message enforcing <=60s limit from real metadata
+      expect(screen.getByRole('alert').textContent).toMatch(/Choose a readable video up to 60 seconds long/i);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 
   it('renders Voice Note player and tests recording, preview, and speed controls in chat', () => {

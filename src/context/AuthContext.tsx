@@ -1,3 +1,4 @@
+import { markConnectedPair } from '../services/loveTouch';
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import {
   User,
@@ -161,10 +162,12 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
     supabaseUserRef.current = supabaseUser;
   }, [supabaseUser]);
 
-  const currentUser =
-    authMode === 'supabase'
-      ? supabaseUser
-      : users.find((u) => u.id === currentUserId) || null;
+  const currentUser = React.useMemo(() => {
+    if (authMode !== 'supabase') return users.find(u => u.id === currentUserId) || null;
+    if (!supabaseUser) return null;
+    const self = users.find(u => u.id === supabaseUser.id);
+    return { ...supabaseUser, partnerId: self?.partnerId };
+  }, [authMode, users, currentUserId, supabaseUser]);
 
   const updateCurrentUserState = (updater: (user: User) => User) => {
     const activeId = currentUser?.id;
@@ -198,12 +201,26 @@ export const AuthProvider: React.FC<ProviderBootstrapProps> = ({
   };
 
   const fetchDirectoryUsers = async (selfUser: User | null): Promise<User[]> => {
-    return await fetchCircleDirectoryForUser(selfUser);
+    const directory = await fetchCircleDirectoryForUser(selfUser);
+    if (!selfUser || selfUser.status !== 'active') return directory;
+    const client = getSupabaseClient();
+    // The peer view deliberately omits partner IDs. Read the caller's RLS-scoped links only.
+    try {
+      if (client && directory.some(u => u.id !== selfUser.id)) {
+        const { data, error } = await client.from('couple_connections')
+          .select('user1_id,user2_id').eq('status', 'connected');
+        if (!error && data) return markConnectedPair(directory, selfUser.id, data);
+      }
+    } catch {
+      // Chat with trusted contacts remains available while couple features stay hidden.
+    }
+    return markConnectedPair(directory, selfUser.id, []);
   };
 
   const refreshCircleDirectory = async (): Promise<void> => {
-    const mergedUsers = await fetchDirectoryUsers(supabaseUserRef.current);
-    if (mergedUsers.length > 0) {
+    const viewer = supabaseUserRef.current;
+    const mergedUsers = await fetchDirectoryUsers(viewer);
+    if (viewer && viewer.id === supabaseUserRef.current?.id && mergedUsers.length > 0) {
       setUsers(mergedUsers);
     }
   };

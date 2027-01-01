@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AppProvider, useAuth, useCircleHub } from './context/AppContext';
+import { AppProvider, useAuth, useCircleHub, useChat } from './context/AppContext';
 import { AlertBanner } from './components/common/AlertBanner';
 import { Header } from './components/common/Header';
 import { LoginScreen } from './components/auth/LoginScreen';
@@ -26,6 +26,7 @@ import './App.css';
 
 const MainAppContent: React.FC = () => {
   const { currentUser, isAuthChecking, isPasswordRecovery, authMode } = useAuth();
+  const { activeConversationId } = useChat();
   const { currentView } = useCircleHub();
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
@@ -76,7 +77,7 @@ const MainAppContent: React.FC = () => {
         return (
           <div className="chat-workspace-layout">
             <Sidebar />
-            <ChatArea />
+            <ChatArea key={activeConversationId ?? 'no-chat'} />
           </div>
         );
     }

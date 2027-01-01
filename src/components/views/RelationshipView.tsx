@@ -1,3 +1,5 @@
+import { getSupabaseClient } from '../../services/supabaseClient';
+import { LOVE_TOUCH } from '../../services/loveTouch';
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { DistanceService, resolvePartnerContext } from '../../services/distanceService';
@@ -8,6 +10,8 @@ export const RelationshipView: React.FC = () => {
     currentUser,
     users,
     conversations,
+    setActiveConversationId, setCurrentView, setIsMobileSidebarOpen,
+    startDirectConversation, sendMessage,
     authMode,
     milestones,
     addMilestone,
@@ -23,12 +27,20 @@ export const RelationshipView: React.FC = () => {
   const [milestoneCategory, setMilestoneCategory] =
     useState<RelationshipMilestone['category']>('special');
   const [milestoneDesc, setMilestoneDesc] = useState('');
-  const [touchState, setTouchState] = useState<'idle' | 'beating' | 'sent'>('idle');
+  const [touchError, setTouchError] = useState('');
+  const [opening, setOpening] = useState(false);
 
   if (!currentUser) return null;
 
-  const { partner } = resolvePartnerContext(currentUser, users, conversations);
-  const partnerLabel = partner?.name || 'your partner';
+  const { partner, directConversationId } = resolvePartnerContext(currentUser, users, conversations);
+  if (!partner) {
+    return <main className="view-container relationship-view">
+      <h2>Couple</h2>
+      <p>Connect with a partner to use Love Touch and shared milestones.</p>
+      <button className="pc-link" onClick={() => setCurrentView('groups')}>View trusted contacts</button>
+    </main>;
+  }
+  const partnerLabel = partner.name;
 
   const effectiveStartDate =
     currentUser.relationshipStartDate || (authMode === 'mock' ? '2024-02-14' : undefined);
@@ -70,12 +82,41 @@ export const RelationshipView: React.FC = () => {
     setShowMilestoneForm(false);
   };
 
-  const handleSendHeartbeat = () => {
-    setTouchState('beating');
-    setTimeout(() => {
-      setTouchState('sent');
-      setTimeout(() => setTouchState('idle'), 2500);
-    }, 1200);
+  const handleSendHeartbeat = async () => {
+    if (opening) return;
+    setTouchError('');
+    if (!directConversationId) {
+      // Start a direct chat first. Never send into a guessed or group conversation.
+      setOpening(true);
+      try {
+        const res = await startDirectConversation?.(partner.id);
+        if (!res?.conversationId || res.error) setTouchError(res?.error || 'Could not open partner chat.');
+      } catch {
+        setTouchError('Could not open partner chat.');
+      } finally {
+        setOpening(false);
+      }
+      return;
+    }
+    if (authMode === 'supabase') {
+      setOpening(true);
+      try {
+        const check = await getSupabaseClient()?.rpc('is_couple_partner', { p_other_user_id: partner.id });
+        if (check?.data !== true || check.error) {
+          setTouchError('Partner connection could not be confirmed. Nothing sent.');
+          return;
+        }
+      } catch {
+        setTouchError('Partner connection could not be confirmed. Nothing sent.');
+        return;
+      } finally {
+        setOpening(false);
+      }
+    }
+    setActiveConversationId(directConversationId);
+    setIsMobileSidebarOpen(false);
+    setCurrentView('chat');
+    sendMessage(directConversationId, LOVE_TOUCH);
   };
 
   return (
@@ -150,34 +191,22 @@ export const RelationshipView: React.FC = () => {
           </div>
         </div>
 
-        {/* Heartbeat Touch Simulator */}
         <div className="rel-card heartbeat-card">
-          <div className="heartbeat-header">
-            <span>💓</span>
-            <h3>Virtual Touch Heartbeat</h3>
-          </div>
+          <h3>Love Touch</h3>
           <p className="heartbeat-sub">
-            Tap the button to send a real-time virtual touch directly to {partnerLabel}.
+            {directConversationId
+              ? `Send a heart in your chat with ${partnerLabel}. Only their heart reaction confirms it.`
+              : 'Open your partner chat first. You can then send a Love Touch from here.'}
           </p>
-
           <div className="heartbeat-action-center">
-            <button
-              className={`heartbeat-btn ${touchState}`}
-              onClick={handleSendHeartbeat}
-              disabled={touchState !== 'idle'}
-            >
-              <span className="heartbeat-symbol">
-                {touchState === 'beating' ? '💓' : touchState === 'sent' ? '❤️' : '🤍'}
-              </span>
+            <button className="heartbeat-btn" onClick={handleSendHeartbeat} disabled={opening}>
+              <span className="heartbeat-symbol" aria-hidden="true">💓</span>
               <span className="heartbeat-btn-text">
-                {touchState === 'beating'
-                  ? 'Transmitting Touch...'
-                  : touchState === 'sent'
-                  ? 'Touch Felt by Partner!'
-                  : 'Send Love Touch'}
+                {opening ? 'Checking…' : directConversationId ? 'Send Love Touch' : 'Open partner chat'}
               </span>
             </button>
           </div>
+          {touchError && <p role="alert">{touchError}</p>}
         </div>
       </div>
 

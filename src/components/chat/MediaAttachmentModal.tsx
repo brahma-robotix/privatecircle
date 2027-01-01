@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Attachment } from '../../types';
 import { MediaStorageService } from '../../services/mediaStorageService';
 import { useApp } from '../../context/AppContext';
@@ -15,37 +15,85 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileType, setFileType] = useState<'image' | 'video'>('image');
+  const [videoDuration, setVideoDuration] = useState<number | undefined>(undefined);
   const [caption, setCaption] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  const revokeBlobUrl = (url: string | null) => {
+    if (url && url.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  useEffect(() => {
+    previewUrlRef.current = previewUrl;
+  }, [previewUrl]);
+
+  useEffect(() => {
+    return () => {
+      revokeBlobUrl(previewUrlRef.current);
+      previewUrlRef.current = null;
+    };
+  }, []);
+
+  const clearSelection = () => {
+    revokeBlobUrl(previewUrlRef.current);
+    previewUrlRef.current = null;
+    setFile(null);
+    setPreviewUrl(null);
+    setVideoDuration(undefined);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
 
   const validateAndProcessFile = (selectedFile: File) => {
     setError(null);
+    setVideoDuration(undefined);
 
-    const isImage = selectedFile.type.startsWith('image/');
+    const isSvg =
+      selectedFile.type.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(selectedFile.name);
+    const isImage = selectedFile.type.startsWith('image/') && !isSvg;
     const isVideo = selectedFile.type.startsWith('video/');
 
     if (!isImage && !isVideo) {
+      clearSelection();
       setError(
-        'Unsupported file format. Please attach a photo (JPG, PNG, WebP) or video (MP4, WebM).'
+        isSvg
+          ? 'SVG files are not allowed. Please attach a photo (JPG, PNG, WebP) or video (MP4, WebM).'
+          : 'Unsupported file format. Please attach a photo (JPG, PNG, WebP) or video (MP4, WebM).'
       );
       return;
     }
 
     if (isVideo) {
+      revokeBlobUrl(previewUrlRef.current);
       setLoading(true);
-      // Validate video duration is strictly <= 60 seconds
+      // Validate video duration strictly from file metadata without revoking the preview URL on accept.
       const tempVideo = document.createElement('video');
       tempVideo.preload = 'metadata';
       const objUrl = URL.createObjectURL(selectedFile);
+      previewUrlRef.current = objUrl;
 
       tempVideo.onloadedmetadata = () => {
-        URL.revokeObjectURL(tempVideo.src);
         setLoading(false);
         const duration = tempVideo.duration;
 
+        if (!Number.isFinite(duration) || duration <= 0) {
+          revokeBlobUrl(objUrl);
+          if (previewUrlRef.current === objUrl) previewUrlRef.current = null;
+          setError('Could not read a valid video duration. Please attach a readable video up to 60 seconds.');
+          setFile(null);
+          setPreviewUrl(null);
+          return;
+        }
+
         if (duration > 60) {
+          revokeBlobUrl(objUrl);
+          if (previewUrlRef.current === objUrl) previewUrlRef.current = null;
           setError(
             `Video duration is ${Math.round(duration)} seconds. Videos must be shorter than 60 seconds.`
           );
@@ -54,18 +102,25 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
         } else {
           setFile(selectedFile);
           setFileType('video');
+          setVideoDuration(Math.ceil(duration));
           setPreviewUrl(objUrl);
         }
       };
 
       tempVideo.onerror = () => {
+        revokeBlobUrl(objUrl);
+        if (previewUrlRef.current === objUrl) previewUrlRef.current = null;
         setLoading(false);
+        setFile(null);
+        setPreviewUrl(null);
         setError('Failed to read video file metadata.');
       };
 
       tempVideo.src = objUrl;
     } else {
       // Image file
+      revokeBlobUrl(previewUrlRef.current);
+      previewUrlRef.current = null;
       const reader = new FileReader();
       reader.onload = (e) => {
         setFile(selectedFile);
@@ -115,7 +170,10 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
         url: previewUrl,
         name: file.name,
         sizeBytes: file.size,
+        durationSeconds: fileType === 'video' ? videoDuration : undefined,
       };
+      // Transfer ownership of the blob URL to the rendered chat message.
+      previewUrlRef.current = null;
       onSend(caption, attachment);
       onClose();
       return;
@@ -127,6 +185,7 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
     try {
       const res = await MediaStorageService.uploadAttachment(file, fileType, {
         filename: file.name,
+        durationSeconds: fileType === 'video' ? videoDuration : undefined,
       });
 
       if (res.error || !res.attachment) {
@@ -241,10 +300,7 @@ export const MediaAttachmentModal: React.FC<MediaAttachmentModalProps> = ({
                 <span className="file-info-name">{file?.name}</span>
                 <button
                   className="btn-link btn-change-file"
-                  onClick={() => {
-                    setFile(null);
-                    setPreviewUrl(null);
-                  }}
+                  onClick={clearSelection}
                 >
                   Choose different file
                 </button>

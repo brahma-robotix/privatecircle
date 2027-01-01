@@ -352,4 +352,121 @@ describe('Memories Real Uploads, Async DB Confirmation, Error Feedback & Retries
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith('private'));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('does NOT delete an uploaded storage file if MemoriesView unmounts while DB save is still pending', async () => {
+    let resolveDbSave!: (val: { memory: any; error: string | null }) => void;
+    const uploadSpy = vi.spyOn(MediaStorageService, 'uploadAttachment').mockResolvedValue({
+      attachment: {
+        id: 'att-pending-db',
+        type: 'image',
+        name: 'pending.jpg',
+        url: 'https://signed.example.test/pending.jpg',
+        filePath: `${UUID_A}/pending.jpg`,
+      },
+      error: null,
+    });
+    const deleteSpy = vi
+      .spyOn(MediaStorageService, 'deleteAttachment')
+      .mockResolvedValue({ success: true, error: null });
+    const addMemory = vi.fn(
+      () =>
+        new Promise<{ memory: any; error: string | null }>((resolve) => {
+          resolveDbSave = resolve;
+        })
+    );
+    setupMockApp({ addMemory });
+
+    const { unmount } = render(<MemoriesView />);
+    fireEvent.click(screen.getByRole('button', { name: /Add Memory to Vault/i }));
+    fireEvent.change(screen.getByLabelText(/Photo or Video File/i), {
+      target: { files: [new File(['img'], 'pending.jpg', { type: 'image/jpeg' })] },
+    });
+    fireEvent.change(screen.getByLabelText(/Memory Title/i), { target: { value: 'In Flight' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save to Vault/i }));
+
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(addMemory).toHaveBeenCalledTimes(1));
+
+    // Unmount while DB save is still pending -> MUST NOT delete uploaded file!
+    unmount();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // When DB save later succeeds -> STILL MUST NOT delete!
+    resolveDbSave({
+      memory: {
+        id: 'mem-finished',
+        type: 'image',
+        url: 'https://signed.example.test/pending.jpg',
+        caption: 'In Flight',
+        album: 'All',
+        visibility: 'private',
+        uploadedBy: UUID_A,
+        uploaderName: memberA.name,
+        date: 'Today',
+      },
+      error: null,
+    });
+    await Promise.resolve();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps chat video preview URL alive after metadata validation and revokes only on reject/cancel', async () => {
+    const { MediaAttachmentModal } = await import('./components/chat/MediaAttachmentModal');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const onSend = vi.fn();
+    const onClose = vi.fn();
+    setupMockApp({ authMode: 'mock' });
+
+    const origCreateElement = document.createElement.bind(document);
+    let lastVideoEl: HTMLVideoElement | null = null;
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag === 'video') lastVideoEl = el as HTMLVideoElement;
+      return el;
+    });
+
+    render(<MediaAttachmentModal onClose={onClose} onSend={onSend} />);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(['vid'], 'short.mp4', { type: 'video/mp4' })] },
+    });
+    expect(lastVideoEl).not.toBeNull();
+    Object.defineProperty(lastVideoEl!, 'duration', { value: 18, configurable: true });
+    fireEvent.loadedMetadata(lastVideoEl!);
+
+    // Preview URL MUST stay alive for playback!
+    await waitFor(() =>
+      expect(document.querySelector('video.media-preview-video')?.getAttribute('src')).toBe(
+        'blob:mock-preview-url'
+      )
+    );
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    // Choosing a different file revokes the previous blob URL
+    fireEvent.click(screen.getByRole('button', { name: /Choose different file/i }));
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-preview-url');
+  });
+
+  it('blocks saving Memories video when metadata cannot be read or exceeds 60s (no manual duration bypass)', async () => {
+    const uploadSpy = vi.spyOn(MediaStorageService, 'uploadAttachment');
+    const { addMemory } = setupMockApp();
+
+    render(<MemoriesView />);
+    fireEvent.click(screen.getByRole('button', { name: /Add Memory to Vault/i }));
+    fireEvent.change(screen.getByLabelText(/Photo or Video File/i), {
+      target: { files: [new File(['vid'], 'clip.mp4', { type: 'video/mp4' })] },
+    });
+
+    // No manual duration input exists anymore
+    expect(screen.queryByLabelText(/Video Duration/i)).toBeNull();
+
+    const previewVideo = document.querySelector('video[src="blob:mock-preview-url"]')!;
+    fireEvent.error(previewVideo);
+    fireEvent.change(screen.getByLabelText(/Memory Title/i), { target: { value: 'Unreadable' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save to Vault/i }));
+
+    expect(screen.getByRole('alert').textContent).toMatch(/60 seconds long/i);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(addMemory).not.toHaveBeenCalled();
+  });
 });
